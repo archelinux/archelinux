@@ -4,6 +4,8 @@ The USB boots Linux LTS with networking firmware and starts the installer. Conne
 
 **What you get.** New accounts use Zsh with the Oh My Zsh `bureau` prompt, autosuggestions, syntax highlighting and searchable history. The recommended installation opens an i3-style Sway desktop with Foot, LazyVim for Neovim, tmux, bat, ripgrep, fd, fzf and zoxide. The installer shows the selected tools. You can change them or clear the list for a console system. Paru, language servers, local model runtimes and CUDA are optional.
 
+**Browser setup.** If you select Firefox or Google Chrome in the installer, new sessions can open links in that browser from the desktop and terminal. If you select both, the first one in your selection sets the default.
+
 **What happens to the disk.** Arche uses XFS for the root filesystem. Choose your disk and enable LUKS in Disk configuration if you want encryption. Review which disks and partitions will be erased or formatted before confirming. Package rollback restores individual versions available in the local cache. Keep a separate backup for your files and system recovery.
 
 **Your first login.** On Sway, press Alt+Enter for Foot and Alt+D for the launcher. Use Ctrl+H/J/K/L to move between Neovim splits and tmux panes. Edit your prompt in `~/.zshrc` and your desktop shortcuts in `~/.config/sway/config`. Packages distribute templates under `/usr/share/arche`; your account owns the copies in your home directory.

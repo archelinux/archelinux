@@ -1,4 +1,5 @@
 """Archelinux choices for the archinstall guided workflow."""
+from configparser import ConfigParser
 import shutil
 import subprocess
 
@@ -8,6 +9,11 @@ from archinstall.tui.result import ResultType
 
 DESKTOP_CONTROLS = ['wiremix', 'bluez', 'bluez-utils']
 FLATHUB_APPS = {'spotify': 'com.spotify.Client', 'google-chrome': 'com.google.Chrome'}
+
+BROWSER_DEFAULTS = {
+    'firefox': ('firefox.desktop', 'firefox'),
+    'google-chrome': ('com.google.Chrome.desktop', '/usr/local/bin/arche-chrome'),
+}
 
 # Sway's key bindings, bar and session hooks use these companions.
 SWAY_SESSION = 'foot fuzzel mako swaybg waybar python iproute2 swayidle swaylock xorg-xwayland xdg-desktop-portal-wlr xdg-desktop-portal-gtk grim slurp wl-clipboard librsvg brightnessctl wireplumber playerctl pipewire pipewire-pulse pipewire-alsa ttf-jetbrains-mono-nerd ttf-nerd-fonts-symbols-mono noto-fonts noto-fonts-emoji'.split()
@@ -156,6 +162,15 @@ def root_layout_error(layout):
     return None
 
 
+def selected_browser(config):
+    for name in config.arche_tools:
+        if name in BROWSER_DEFAULTS:
+            return name
+    if 'firefox' in config.packages:
+        return 'firefox'
+    return None
+
+
 def package_plan(config):
     validate_tools(config.arche_tools)
     tools = ['flatpak' if name in FLATHUB_APPS else name for name in config.arche_tools]
@@ -177,11 +192,38 @@ def package_plan(config):
     if {'arche-cuda', 'nvidia-open-dkms'}.intersection(packages + config.packages):
         packages.extend(kernel + '-headers' for kernel in config.kernels)
         packages.append('nvidia-utils')
+    if selected_browser(config):
+        packages.append('xdg-utils')
     return list(dict.fromkeys(packages))
 
 
 def prepare_channel():
     subprocess.run(['arche-enable-rolling'], check=True)
+
+
+def configure_browser(target, browser):
+    desktop_id, command = BROWSER_DEFAULTS[browser]
+    if browser == 'google-chrome':
+        launcher = target / command.lstrip('/')
+        launcher.parent.mkdir(parents=True, exist_ok=True)
+        launcher.write_text('#!/bin/sh\nexec /usr/bin/flatpak run com.google.Chrome "$@"\n')
+        launcher.chmod(0o755)
+
+    profile = target / 'etc/profile.d/arche-browser.sh'
+    profile.parent.mkdir(parents=True, exist_ok=True)
+    profile.write_text(f'export BROWSER="${{BROWSER:-{command}}}"\n')
+
+    associations = target / 'etc/xdg/mimeapps.list'
+    associations.parent.mkdir(parents=True, exist_ok=True)
+    mimeapps = ConfigParser(interpolation=None, delimiters=('=',))
+    mimeapps.optionxform = str
+    mimeapps.read(associations)
+    if not mimeapps.has_section('Default Applications'):
+        mimeapps.add_section('Default Applications')
+    for mime_type in ('x-scheme-handler/http', 'x-scheme-handler/https', 'text/html'):
+        mimeapps['Default Applications'][mime_type] = f'{desktop_id};'
+    with associations.open('w') as output:
+        mimeapps.write(output, space_around_delimiters=False)
 
 
 def prepare_target(installation, config):
@@ -193,6 +235,9 @@ def prepare_target(installation, config):
     if apps:
         installation.arch_chroot('flatpak remote-add --system --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo')
         installation.arch_chroot('flatpak install --system --noninteractive flathub ' + ' '.join(apps), peek_output=True)
+    browser = selected_browser(config)
+    if browser:
+        configure_browser(target, browser)
     shutil.copytree(target / 'usr/share/arche/skel', target / 'etc/skel', dirs_exist_ok=True)
     # /etc/os-release can be a vendor symlink. Replace the link itself.
     identity = target / 'etc/os-release'

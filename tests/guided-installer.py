@@ -90,6 +90,33 @@ with TemporaryDirectory() as target, patch('archinstall.arche.shutil.copytree'),
         call('flatpak install --system --noninteractive flathub com.google.Chrome com.spotify.Client', peek_output=True),
     ]
     installation.enable_service.assert_any_call('bluetooth.service')
+for tools, additional, desktop_id in (
+    ([], [], None),
+    (['firefox'], [], 'firefox.desktop'),
+    ([], ['firefox'], 'firefox.desktop'),
+    (['google-chrome', 'firefox'], [], 'com.google.Chrome.desktop'),
+    (['firefox', 'google-chrome'], [], 'firefox.desktop'),
+):
+    prepared = ArchConfig.from_config({'arche_tools': tools, 'packages': additional}, Arguments())
+    assert ('xdg-utils' in package_plan(prepared)) == bool(desktop_id)
+    with TemporaryDirectory() as directory, patch('archinstall.arche.shutil.copytree'), patch('archinstall.arche.shutil.copyfile'):
+        target = Path(directory)
+        prepare_target(Mock(target=target), prepared)
+        profile = target / 'etc/profile.d/arche-browser.sh'
+        associations = target / 'etc/xdg/mimeapps.list'
+        launcher = target / 'usr/local/bin/arche-chrome'
+        if desktop_id is None:
+            assert not profile.exists() and not associations.exists() and not launcher.exists()
+            continue
+        command = '/usr/local/bin/arche-chrome' if desktop_id == 'com.google.Chrome.desktop' else 'firefox'
+        assert profile.read_text() == f'export BROWSER="${{BROWSER:-{command}}}"\n'
+        for mime_type in ('x-scheme-handler/http', 'x-scheme-handler/https', 'text/html'):
+            assert f'{mime_type}={desktop_id};' in associations.read_text().splitlines()
+        if desktop_id == 'com.google.Chrome.desktop':
+            assert launcher.stat().st_mode & 0o111
+            assert 'exec /usr/bin/flatpak run com.google.Chrome "$@"' in launcher.read_text()
+        else:
+            assert not launcher.exists()
 config.arche_tools = ['neovim']
 assert {'git', 'unzip', 'gcc', 'tree-sitter-cli', 'fd', 'ripgrep', 'arche-neovim-parsers'} <= set(package_plan(config))
 # Cancel the first interactive screen. No configuration is written and no disk is touched.

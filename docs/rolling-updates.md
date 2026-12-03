@@ -10,7 +10,7 @@ The stable server is `https://raw.githubusercontent.com/archelinux/archelinux/ro
 
 ## Keeping an installed machine current
 
-Before a full upgrade, read the [archelinux announcements](https://archelinux.github.io/archelinux.org/news/) and [Arch Linux news](https://archlinux.org/news/) for any manual steps. Run `sudo pacman -Syu` when you are ready to update, review the transaction and let it finish. Reboot after a kernel upgrade to start the new kernel. Review any `.pacnew` files reported by pacman and merge the settings you want to keep.
+Before a full upgrade, read the [archelinux announcements](https://archelinux.github.io/news/) and [Arch Linux news](https://archlinux.org/news/) for any manual steps. Run `sudo pacman -Syu` when you are ready to update, review the transaction and let it finish. Reboot after a kernel upgrade to start the new kernel. Review any `.pacnew` files reported by pacman and merge the settings you want to keep.
 
 You can keep using the same installation across ISO releases. Check the channel with `pacman-conf --repo arche Server`. An HTTPS stable server indicates the rolling channel is configured. A `file://` URL points to the installation snapshot and needs the one-time transition below.
 
@@ -84,6 +84,12 @@ gh workflow run release-pkgs.yml --repo archelinux/archelinux --ref main
 ```
 
 Check the run's commit and the result of its promotion job. The workflow uses the `package-release` environment and expects the `ARCHE_SIGNING_KEY` secret and, for a passphrase-protected key, `ARCHE_SIGNING_PASSPHRASE`. When the key is kept on a release machine, use the local procedure below. The build and VM jobs have no signing credentials. The promotion job receives only the tested Git bundle. Its ordinary fast-forward push switches the database, signatures, and archives together. Old versioned files stay in the branch so a client using yesterday's database can still download the bytes it expects.
+
+After package promotion or a signed ISO release, refresh the [canonical website](https://archelinux.github.io/) from the organization Pages repository:
+
+```sh
+gh workflow run pages.yml --repo archelinux/archelinux.github.io --ref pages
+```
 
 For a local promotion, check out the reviewed main commit on a clean, disposable Arch build host and run `bash scripts/build-repo.sh`. It writes the binary packages to `pkgs/local-repo/`. On the release machine, use the same source revision, those archives and the release signing key. Verify the baseline 2.0.0 ISO and its checksum against the project key before starting the VM:
 

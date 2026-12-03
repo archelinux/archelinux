@@ -14,6 +14,7 @@ The installer starts with XFS, optional LUKS encryption, and the Zen and LTS ker
 - Zsh starts with the Oh My Zsh `bureau` prompt. Use **Right** to accept a suggestion and **Esc Esc** to add `sudo`.
 - Neovim runs LazyVim with `archevim`, a dark colorscheme with a black file tree. **Ctrl+H/J/K/L** moves between editor splits and tmux panes.
 - Choose `gh`, GitHub notifications for Waybar, language servers, developer runtimes, or the NVIDIA CUDA bundle in the installer. You can also add a bundle later with pacman.
+- With [agent desktops](docs/agent-desktops.md) installed, **Super+Shift+A** opens a running task in a tile. Close the tile to let it continue headless.
 
 ![Neovim with its file tree open beside Git history and Alacritty](assets/screenshots/archelinux-development.jpg)
 

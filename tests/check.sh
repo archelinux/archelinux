@@ -9,6 +9,7 @@ fi
 python3 tests/check.py
 python3 tests/preflight.py
 python3 tests/sway.py
+python3 tests/agent-desktop.py
 bash tests/installer.sh
 # Format a sparse regular file, never a host block device.
 if command -v mkfs.xfs >/dev/null; then

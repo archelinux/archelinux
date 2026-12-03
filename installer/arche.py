@@ -25,6 +25,7 @@ TOOLS = {
     'arche-base': 'Full system profile: Zen and LTS kernels and headers, base-devel, firmware and XFS tuning',
     'arche-tui-stack': 'Full terminal desktop: Sway, Foot, tmux, Neovim, language servers and CLI tools',
     'arche-agentic-core': 'Developer runtimes: Python, Go, uv, Bun, cargo-binstall, ast-grep and tree-sitter CLI',
+    'arche-agent-desktop': 'Detachable graphical desktops for local computer-use agents',
     'arche-cuda': 'NVIDIA bundle: full base profile, open DKMS driver, CUDA and cuDNN (large Arch downloads)',
     'sway': 'Arche tiling desktop with Foot, Fuzzel, Waybar, audio, screen sharing and locking',
     'arche-swayfx': 'Sway workspace with backdrop blur and rounded window corners (replaces stock Sway)',

@@ -40,7 +40,10 @@ echo 'Headless Sway, Waybar, Foot and one-pixel tile outlines passed'
 CHECK
 chmod 755 "$runtime/check"
 chown -R nobody:nobody "$runtime"
-if ! timeout 30 runuser -u nobody -- env HOME="$runtime/home" XDG_CONFIG_HOME="$runtime/home/.config" XDG_RUNTIME_DIR="$runtime" WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_HEADLESS_OUTPUTS=1 dbus-run-session -- "$runtime/check"; then
+# D-Bus can activate a document portal that mounts FUSE under XDG_RUNTIME_DIR.
+# Isolate the mount and stop any remaining session processes before cleanup.
+if ! timeout 30 unshare --mount --propagation private --pid --fork --kill-child --mount-proc \
+    runuser -u nobody -- env HOME="$runtime/home" XDG_CONFIG_HOME="$runtime/home/.config" XDG_RUNTIME_DIR="$runtime" WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_HEADLESS_OUTPUTS=1 dbus-run-session -- "$runtime/check"; then
   cat "$runtime/sway.log" >&2
   exit 1
 fi

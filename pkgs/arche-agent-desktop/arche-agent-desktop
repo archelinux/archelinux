@@ -1,0 +1,671 @@
+#!/usr/bin/env python3
+"""Manage local, detachable graphical sessions for computer-use tasks."""
+import argparse
+import base64
+import contextlib
+import ctypes
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import select
+import shutil
+import socket
+import socketserver
+import stat
+import struct
+import subprocess
+import sys
+import threading
+import time
+
+CONFIG = Path('/usr/share/arche/agent-desktop/session.conf')
+COMPOSITOR = '/usr/lib/arche/agent-desktop/sway'
+COMPOSITOR_IPC = '/usr/lib/arche/agent-desktop/swaymsg'
+ID = re.compile(r'[a-f0-9]{16}')
+WIDTH, HEIGHT = 1280, 800
+AGENT_SOCKET = '/run/arche-agent.sock'
+
+
+class DesktopError(Exception):
+    pass
+
+
+def runtime():
+    directory = Path(os.environ['XDG_RUNTIME_DIR'])
+    info = directory.stat()
+    if not directory.is_absolute() or directory.is_symlink() or (
+        info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700
+    ):
+        raise DesktopError('A private XDG_RUNTIME_DIR is required')
+    root = directory / 'arche-desktops'
+    root.mkdir(mode=0o700, exist_ok=True)
+    info = root.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or (
+        stat.S_IMODE(info.st_mode) != 0o700
+    ):
+        raise DesktopError('The session registry must be a private directory')
+    return root
+
+
+def session_path(session_id):
+    if not ID.fullmatch(session_id):
+        raise DesktopError('Invalid desktop ID')
+    return runtime() / session_id
+
+
+def unit(session_id):
+    return f'arche-agent-desktop-{session_id}.service'
+
+
+def wait_until(probe, child, label):
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        if child.poll() is not None:
+            break
+        result = probe()
+        if result:
+            return result
+        time.sleep(0.05)
+    raise DesktopError(f'{label} failed to become ready. Check the session journal.')
+
+
+def stop_process(process):
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+
+
+def receive_exact(connection, size):
+    data = bytearray()
+    while len(data) < size:
+        chunk = connection.recv(size - len(data))
+        if not chunk:
+            raise DesktopError('The input connection closed')
+        data.extend(chunk)
+    return bytes(data)
+
+
+def input_connection(path):
+    """Connect to our private RFB 3.8 server without opening a framebuffer stream."""
+    connection = socket.socket(socket.AF_UNIX)
+    try:
+        connection.settimeout(2)
+        connection.connect(str(path))
+        version = b'RFB 003.008\n'
+        if receive_exact(connection, len(version)) != version:
+            raise DesktopError('Expected RFB 3.8 from wayvnc')
+        connection.sendall(version)
+        count = receive_exact(connection, 1)[0]
+        if 1 not in receive_exact(connection, count):
+            raise DesktopError('The private wayvnc endpoint rejected local input')
+        connection.sendall(b'\x01')
+        if receive_exact(connection, 4) != bytes(4):
+            raise DesktopError('wayvnc authentication failed')
+        connection.sendall(b'\x01')
+        width, height, pixel_format, name_length = struct.unpack(
+            '>HH16sI', receive_exact(connection, 24))
+        if (width, height) != (WIDTH, HEIGHT) or pixel_format[0] != 32 or name_length > 4096:
+            raise DesktopError('Unexpected remote desktop geometry')
+        receive_exact(connection, name_length)
+        connection.sendall(struct.pack('>BxHi', 2, 1, 0))  # SetEncodings: Raw
+        return connection
+    except BaseException:
+        connection.close()
+        raise
+
+
+def key_packet(keysym, pressed):
+    return struct.pack('>BB2xI', 4, pressed, keysym)
+
+
+def key_chord(keys):
+    if not isinstance(keys, list) or not 1 <= len(keys) <= 8:
+        raise DesktopError('Specify a list of one to eight XKB key names')
+    library = ctypes.CDLL('libxkbcommon.so.0')
+    lookup = library.xkb_keysym_from_name
+    lookup.argtypes = [ctypes.c_char_p, ctypes.c_int]
+    lookup.restype = ctypes.c_uint32
+    symbols = []
+    for name in keys:
+        if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9_]{1,64}', name):
+            raise DesktopError('Invalid XKB key name')
+        symbol = lookup(name.encode(), 0)
+        if not symbol or symbol in symbols:
+            raise DesktopError(f'Unknown or repeated XKB key {name}')
+        symbols.append(symbol)
+    return (b''.join(key_packet(symbol, True) for symbol in symbols)
+            + b''.join(key_packet(symbol, False) for symbol in reversed(symbols)))
+
+
+def pointer_packets(request):
+    x, y = request.get('x'), request.get('y')
+    if type(x) is not int or type(y) is not int or not (0 <= x < WIDTH and 0 <= y < HEIGHT):
+        raise DesktopError('Pointer coordinates lie outside the current frame')
+    operation = request['op']
+    masks = {'left': 1, 'middle': 2, 'right': 4}
+    if operation == 'move':
+        return struct.pack('>BBHH', 5, 0, x, y)
+    if operation == 'click':
+        mask = masks.get(request.get('button', 'left'))
+        if mask is None:
+            raise DesktopError('Use left, middle or right as the button')
+        steps = 1
+    else:
+        steps = request.get('steps')
+        if type(steps) is not int or steps == 0 or abs(steps) > 20:
+            raise DesktopError('Scroll steps must be between -20 and 20 and nonzero')
+        mask = 8 if steps < 0 else 16
+    return (struct.pack('>BBHH', 5, mask, x, y)
+            + struct.pack('>BBHH', 5, 0, x, y)) * abs(steps)
+
+
+def packet_barrier(connection, packets):
+    # TigerVNC/wayvnc default to Raw when no encodings have been advertised.
+    # Request one pixel after the input messages to delimit processing.
+    connection.sendall(packets + struct.pack('>BBHHHH', 3, 0, 0, 0, 1, 1))
+    message = receive_exact(connection, 1)[0]
+    while message == 3:  # Discard ServerCutText from the task clipboard.
+        size = struct.unpack('>3xI', receive_exact(connection, 7))[0]
+        if size > 1024 * 1024:
+            raise DesktopError('Unexpected RFB clipboard message')
+        receive_exact(connection, size)
+        message = receive_exact(connection, 1)[0]
+    if message != 0:
+        raise DesktopError('Expected an RFB framebuffer update')
+    rectangles = struct.unpack('>xH', receive_exact(connection, 3))[0]
+    for _ in range(rectangles):
+        x, y, width, height, encoding = struct.unpack('>HHHHi', receive_exact(connection, 12))
+        if encoding != 0 or x + width > WIDTH or y + height > HEIGHT:
+            raise DesktopError('Unexpected RFB acknowledgment geometry')
+        receive_exact(connection, 4 * width * height)
+
+
+class Session:
+    def __init__(self, directory, settings):
+        self.directory = directory
+        self.settings = settings
+        self.lock = threading.Lock()
+        self.control = 'agent'
+        self.frame = None
+        self.viewer_modes = {}
+        self.agent_vnc = None
+        self.input = None
+        self.children = []
+        self.output = None
+        self.display_env = {
+            'PATH': '/usr/bin', 'LANG': 'C.UTF-8', 'HOME': str(directory / 'home'),
+            'XDG_RUNTIME_DIR': str(directory / 'wl'), 'WLR_BACKENDS': 'headless',
+            'WLR_HEADLESS_OUTPUTS': '1', 'WLR_RENDERER': 'pixman',
+            'WLR_LIBINPUT_NO_DEVICES': '1',
+        }
+
+    def start(self):
+        for name in ('wl', 'home', 'driver-home'):
+            (self.directory / name).mkdir(mode=0o700)
+        if self.settings['network']:
+            (self.directory / 'resolv.conf').write_text(
+                'nameserver 169.254.1.1\nnameserver fd00::53\noptions timeout:2 attempts:2\n')
+        self.compositor = subprocess.Popen([COMPOSITOR, '-c', CONFIG], env=self.display_env)
+        self.children.append(self.compositor)
+
+        def get_output():
+            displays = list((self.directory / 'wl').glob('wayland-*'))
+            sockets = list((self.directory / 'wl').glob('sway-ipc.*.sock'))
+            if len(sockets) != 1:
+                return None
+            displays = [path for path in displays if path.is_socket()]
+            if len(displays) != 1:
+                return None
+            result = subprocess.run(
+                [COMPOSITOR_IPC, '-s', sockets[0], '-t', 'get_outputs', '-r'],
+                env=self.display_env, capture_output=True, timeout=2)
+            if result.returncode:
+                return None
+            outputs = [output for output in json.loads(result.stdout) if output['active']]
+            if len(outputs) != 1:
+                return None
+            output = outputs[0]
+            if (output['rect']['width'], output['rect']['height']) != (WIDTH, HEIGHT):
+                return None
+            return displays[0], output['name']
+
+        self.display, self.output = wait_until(get_output, self.compositor, 'Sway output')
+        self.display_env['WAYLAND_DISPLAY'] = self.display.name
+        self.capture()
+        self.agent_vnc = self.start_vnc('agent')
+        self.input = input_connection(self.endpoint('agent'))
+        packet_barrier(self.input, b'')
+
+    def viewer_title(self, mode):
+        return f"{self.settings['name']} [arche-{self.directory.name}-{mode}]"
+
+    def endpoint(self, name):
+        return self.directory / f'{name}.sock'
+
+    def start_vnc(self, name):
+        endpoint = self.endpoint(name)
+        control = self.endpoint(f'{name}-ctl')
+        endpoint.unlink(missing_ok=True)
+        control.unlink(missing_ok=True)
+        args = ['wayvnc', '-C', '/dev/null', '-R', '-f', '15', '-S', str(control),
+                '-o', self.output, '-n', self.viewer_title(name.split('-')[0])]
+        if name.startswith('watch-'):
+            args.append('-d')
+        process = subprocess.Popen([*args, f'unix:{endpoint}'], env=self.display_env)
+        try:
+            wait_until(endpoint.is_socket, process, 'wayvnc socket')
+        except BaseException:
+            stop_process(process)
+            raise
+        return process
+
+    def capture(self):
+        return subprocess.run(['grim', '-o', self.output, '-'], env=self.display_env,
+                              stdout=subprocess.PIPE, check=True, timeout=5).stdout
+
+    def status(self):
+        return {'id': self.directory.name, 'name': self.settings['name'],
+                'control': self.control, 'watching': 'watch' in self.viewer_modes,
+                'width': WIDTH, 'height': HEIGHT}
+
+    def sandbox(self, command, graphical):
+        uid = os.getuid()
+        args = ['bwrap', '--unshare-all', '--die-with-parent', '--new-session',
+                '--clearenv', '--ro-bind', '/usr', '/usr', '--symlink', 'usr/bin', '/bin',
+                '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib64', '/lib64',
+                '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp',
+                '--bind', str(self.directory / ('home' if graphical else 'driver-home')), '/home/task',
+                '--setenv', 'HOME', '/home/task', '--setenv', 'USER', 'task',
+                '--setenv', 'PATH', '/usr/bin', '--setenv', 'LANG', 'C.UTF-8',
+                '--perms', '0700', '--dir', f'/run/user/{uid}', '--setenv', 'XDG_RUNTIME_DIR', f'/run/user/{uid}']
+        for path in ('/etc/fonts', '/etc/ssl/certs', '/etc/ca-certificates',
+                     '/etc/machine-id', '/etc/passwd', '/etc/group'):
+            if Path(path).exists():
+                args.extend(['--ro-bind', path, path])
+        if self.settings['network']:
+            # Bubblewrap shares the private network created by pasta, not the host network.
+            args.extend(['--share-net', '--ro-bind', str(self.directory / 'resolv.conf'),
+                         '/etc/resolv.conf'])
+            args[:0] = ['pasta', '--foreground', '--no-pidns', '--config-net', '--no-map-gw',
+                        '-t', 'none', '-u', 'none', '-T', 'none', '-U', 'none',
+                        '--dns-forward', '169.254.1.1', '--dns-forward', 'fd00::53', '--']
+        project = self.settings['project']
+        if project:
+            args.extend(['--bind', project, '/project', '--chdir', '/project'])
+        else:
+            args.extend(['--chdir', '/home/task'])
+        if graphical:
+            args.extend(['--ro-bind', str(self.display), f'/run/user/{uid}/wayland-0',
+                         '--setenv', 'WAYLAND_DISPLAY', 'wayland-0',
+                         '--setenv', 'MOZ_ENABLE_WAYLAND', '1'])
+        else:
+            args.extend(['--ro-bind', str(self.endpoint('driver')), AGENT_SOCKET,
+                         '--setenv', 'ARCHE_AGENT_SOCKET', AGENT_SOCKET])
+        return [*args, '--', 'dbus-run-session', '--', *command]
+
+    def agent_request(self, request):
+        operation = request['op']
+        if operation == 'status':
+            return self.status()
+        if operation == 'observe':
+            png = self.capture()
+            self.frame = secrets.token_hex(16) if self.control == 'agent' else None
+            return {'frame': self.frame, 'width': WIDTH, 'height': HEIGHT,
+                    'format': 'png', 'image': base64.b64encode(png).decode('ascii')}
+        if self.control != 'agent':
+            raise DesktopError('paused')
+        if not self.frame or request.get('frame') != self.frame:
+            raise DesktopError('fresh_frame_required')
+        if operation == 'text':
+            value = request.get('text')
+            if not isinstance(value, str) or not value or len(value) > 4096 or '\0' in value:
+                raise DesktopError('Provide one to 4096 text characters')
+            self.frame = None
+            subprocess.run(['wtype', '--', value], env=self.display_env, check=True, timeout=10)
+            return {}
+        if operation == 'key':
+            packets = key_chord(request.get('keys'))
+        elif operation in ('move', 'click', 'scroll'):
+            packets = pointer_packets(request)
+        else:
+            raise DesktopError('Unknown agent operation')
+        self.frame = None
+        if not self.input:
+            self.input = input_connection(self.endpoint('agent'))
+        try:
+            packet_barrier(self.input, packets)
+        except (OSError, DesktopError):
+            self.input.close()
+            self.input = None
+            raise
+        return {}
+
+    def owner_request(self, request):
+        operation = request['op']
+        if operation == 'status':
+            return self.status()
+        if operation in ('launch', 'run'):
+            command = request.get('command')
+            if not isinstance(command, list) or not command or not all(
+                isinstance(item, str) and '\0' not in item for item in command
+            ):
+                raise DesktopError('An application command is required')
+            process = subprocess.Popen(self.sandbox(command, operation == 'launch'),
+                                       stdin=subprocess.DEVNULL)
+            self.children.append(process)
+            return {'pid': process.pid}
+        if operation == 'hand-back':
+            if self.control == 'owner':
+                self.close_viewer('control', self.viewer_modes['control'])
+            if self.control == 'parked':
+                # A new stream also drops any residual virtual keyboard state.
+                self.input = input_connection(self.endpoint('agent'))
+                self.frame = None
+                self.control = 'agent'
+            return self.status()
+        raise DesktopError('Unknown owner operation')
+
+    def open_viewer(self, mode):
+        if mode in self.viewer_modes:
+            raise DesktopError('viewer_already_open')
+        if mode == 'control':
+            if self.input:
+                self.input.close()
+                self.input = None
+            self.control = 'parked'
+            self.frame = None
+        # A unique pathname prevents a stale viewer reconnecting after hand-back.
+        name = ('watch' if mode == 'watch' else 'control') + '-' + secrets.token_hex(4)
+        process = self.start_vnc(name)
+        lease = (name, process)
+        self.viewer_modes[mode] = lease
+        if mode == 'control':
+            self.control = 'owner'
+        return lease
+
+    def close_viewer(self, mode, lease):
+        if self.viewer_modes.get(mode) is not lease:
+            return
+        name, process = lease
+        stop_process(process)
+        self.endpoint(name).unlink(missing_ok=True)
+        self.endpoint(f'{name}-ctl').unlink(missing_ok=True)
+        del self.viewer_modes[mode]
+        if mode == 'control':
+            self.control = 'parked'
+            self.frame = None
+
+
+class RequestHandler(socketserver.StreamRequestHandler):
+    def reply(self, body):
+        self.wfile.write(json.dumps(body).encode() + b'\n')
+
+    def handle(self):
+        self.connection.settimeout(3)
+        desktop = self.server.desktop
+        lease = None
+        mode = None
+        try:
+            line = self.rfile.readline(65537)
+            if len(line) > 65536 or not line.endswith(b'\n'):
+                raise DesktopError('Send one newline-terminated request of at most 64 KiB')
+            request = json.loads(line)
+            if not isinstance(request, dict) or not isinstance(request.get('op'), str):
+                raise DesktopError('A JSON object with an op is required')
+            with desktop.lock:
+                if self.server.agent:
+                    response = desktop.agent_request(request)
+                elif request['op'] in ('watch', 'control'):
+                    mode = request['op']
+                    lease = desktop.open_viewer(mode)
+                    response = {'socket': str(desktop.endpoint(lease[0]))}
+                else:
+                    response = desktop.owner_request(request)
+            self.reply({'ok': True, **response})
+            if lease:
+                self.connection.settimeout(None)
+                while lease[1].poll() is None:
+                    if select.select([self.connection], [], [], 0.5)[0]:
+                        break
+        except (DesktopError, OSError, ValueError, TypeError, subprocess.SubprocessError) as error:
+            with contextlib.suppress(OSError):
+                self.reply({'ok': False, 'error': str(error)})
+        finally:
+            if lease:
+                with desktop.lock:
+                    desktop.close_viewer(mode, lease)
+
+
+class Server(socketserver.ThreadingUnixStreamServer):
+    daemon_threads = True
+
+    def __init__(self, desktop, agent):
+        self.desktop = desktop
+        self.agent = agent
+        super().__init__(str(desktop.endpoint('driver' if agent else 'owner')), RequestHandler)
+
+
+def serve(directory):
+    settings = json.loads((directory / 'settings.json').read_text())
+    desktop = Session(directory, settings)
+    desktop.start()
+    with Server(desktop, True) as driver:
+        subprocess.run(desktop.sandbox(['/usr/bin/true'], False), check=True, timeout=5)
+        threading.Thread(target=driver.serve_forever, daemon=True).start()
+        with Server(desktop, False) as owner:
+            owner.timeout = 0.5
+            while desktop.compositor.poll() is None and desktop.agent_vnc.poll() is None:
+                owner.handle_request()
+                with desktop.lock:
+                    desktop.children = [child for child in desktop.children if child.poll() is None]
+    raise DesktopError('The compositor or input server exited. The desktop was lost.')
+
+
+@contextlib.contextmanager
+def connect(path, payload):
+    with socket.socket(socket.AF_UNIX) as connection:
+        connection.settimeout(25)
+        connection.connect(str(path))
+        connection.sendall(json.dumps(payload).encode() + b'\n')
+        with connection.makefile('rb') as stream:
+            line = stream.readline()
+        if not line:
+            raise DesktopError('The desktop closed the connection')
+        yield json.loads(line), connection
+
+
+def request(path, operation, **fields):
+    with connect(path, {'op': operation, **fields}) as (response, _):
+        if not response['ok']:
+            raise DesktopError(response['error'])
+        return response
+
+
+def owner_socket(session_id):
+    return session_path(session_id) / 'owner.sock'
+
+
+def start(args):
+    if args.network and not shutil.which('pasta'):
+        raise DesktopError('Install passt to use --network')
+    project = str(Path(args.project).resolve(strict=True)) if args.project else None
+    if project and (not Path(project).is_dir() or project in ('/', str(Path.home()))):
+        raise DesktopError('Choose a project directory inside the system or your home')
+    if not args.name or len(args.name) > 100 or not args.name.isprintable():
+        raise DesktopError('Choose a printable desktop name of up to 100 characters')
+    session_id = secrets.token_hex(8)
+    directory = session_path(session_id)
+    if len(os.fsencode(directory / 'control-12345678-ctl.sock')) > 107:
+        raise DesktopError('XDG_RUNTIME_DIR is too long for the session sockets')
+    directory.mkdir(mode=0o700)
+    (directory / 'settings.json').write_text(json.dumps(
+        {'name': args.name, 'project': project, 'network': args.network}))
+    service = unit(session_id)
+    try:
+        subprocess.run(['systemd-run', '--user', '--quiet', '--collect', '--unit', service,
+                        f'--setenv=XDG_RUNTIME_DIR={os.environ["XDG_RUNTIME_DIR"]}',
+                        '--property=KillMode=control-group', '--property=TimeoutStopSec=5s',
+                        '--', str(Path(__file__).resolve()), '_serve', session_id],
+                       check=True, timeout=10)
+        deadline = time.monotonic() + 25
+        while time.monotonic() < deadline:
+            try:
+                request(directory / 'owner.sock', 'status')
+                print(session_id)
+                return
+            except (FileNotFoundError, ConnectionRefusedError):
+                state = subprocess.run(['systemctl', '--user', 'show', '-p', 'ActiveState',
+                                        '--value', service], capture_output=True, text=True, timeout=5)
+                if state.stdout.strip() in ('failed', 'inactive'):
+                    break
+                time.sleep(0.1)
+        raise DesktopError(f'Desktop startup failed. See journalctl --user -u {service}')
+    except BaseException:
+        stop(session_id, directory)
+        raise
+
+
+def stop(session_id, directory):
+    subprocess.run(['systemctl', '--user', 'stop', unit(session_id)], timeout=10,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    result = subprocess.run(['systemctl', '--user', 'show', '-p', 'ActiveState', '--value',
+                             unit(session_id)], capture_output=True, text=True, timeout=5)
+    if result.returncode or result.stdout.strip() not in ('inactive', 'failed'):
+        raise DesktopError('Could not confirm the session stopped')
+    if directory.exists():
+        shutil.rmtree(directory)
+
+
+def sessions():
+    for directory in sorted(runtime().iterdir()):
+        if not ID.fullmatch(directory.name):
+            continue
+        try:
+            status = request(directory / 'owner.sock', 'status')
+        except (FileNotFoundError, ConnectionRefusedError, DesktopError):
+            try:
+                settings = json.loads((directory / 'settings.json').read_text())
+            except (FileNotFoundError, json.JSONDecodeError):
+                continue
+            status = {'id': directory.name, 'name': settings['name'], 'control': 'unavailable'}
+        yield status
+
+
+def view(session_id, mode, viewer=None):
+    with connect(owner_socket(session_id), {'op': mode}) as (response, lease):
+        if not response['ok']:
+            if response['error'] == 'viewer_already_open' and not viewer and os.environ.get('SWAYSOCK'):
+                result = subprocess.check_output(
+                    ['swaymsg', '-r', f'[title=".*arche-{session_id}-{mode}.*"] focus'],
+                    text=True, timeout=3)
+                if all(item.get('success') for item in json.loads(result)):
+                    return
+            raise DesktopError(response['error'])
+        path = response['socket']
+        if viewer:
+            command = [viewer, path, mode]
+        else:
+            command = ['vncviewer', '-Shared', '-RemoteResize=0', '-AcceptClipboard=0',
+                       '-SendClipboard=0', '-SendPrimary=0', '-SetPrimary=0',
+                       '-SecurityTypes=None', path]
+            if mode == 'watch':
+                command.insert(1, '-ViewOnly')
+        process = subprocess.Popen(command, stdin=subprocess.DEVNULL)
+        try:
+            while process.poll() is None:
+                if select.select([lease], [], [], 0.5)[0]:
+                    break
+            if process.returncode:
+                raise DesktopError(f'Viewer exited with status {process.returncode}')
+        finally:
+            stop_process(process)
+
+
+def pick():
+    entries = [item for item in sessions() if item['control'] != 'unavailable']
+    if not entries:
+        subprocess.run(['notify-send', 'Agent desktops', 'No running agent desktops.'])
+        return
+    options = [f"{item['name']}  [{item['control']}]  {item['id']}" for item in entries]
+
+    def choose(values, prompt):
+        result = subprocess.run(['fuzzel', '--dmenu', '--index', '--prompt', prompt],
+                                input='\n'.join(values) + '\n', text=True, capture_output=True)
+        if result.returncode == 0:
+            return int(result.stdout.strip())
+        return None
+
+    index = choose(options, 'Agent desktop › ')
+    if index is None:
+        return
+    session_id = entries[index]['id']
+    action = choose(['Watch', 'Take over', 'Resume agent'], 'Action › ')
+    if action in (0, 1):
+        view(session_id, ('watch', 'control')[action])
+    elif action == 2:
+        request(owner_socket(session_id), 'hand-back')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest='operation', required=True)
+    new = commands.add_parser('start')
+    new.add_argument('--name', required=True)
+    new.add_argument('--project')
+    new.add_argument('--network', action='store_true')
+    commands.add_parser('list').add_argument('--json', action='store_true')
+    for operation in ('pick', 'action'):
+        commands.add_parser(operation)
+    for operation in ('status', 'stop', 'watch', 'take-over', 'hand-back', 'launch', 'run', '_serve'):
+        sub = commands.add_parser(operation)
+        if operation in ('watch', 'take-over'):
+            sub.add_argument('--viewer', help='Trusted executable receiving SOCKET MODE')
+        if operation == 'status':
+            sub.add_argument('--json', action='store_true')
+        sub.add_argument('id')
+        if operation in ('launch', 'run'):
+            sub.add_argument('command', nargs=argparse.REMAINDER)
+    args = parser.parse_args()
+    operation = args.operation
+    if operation == 'start':
+        start(args)
+    elif operation == '_serve':
+        serve(session_path(args.id))
+    elif operation == 'list':
+        print(json.dumps(list(sessions()), indent=2))
+    elif operation == 'pick':
+        pick()
+    elif operation == 'action':
+        payload = json.loads(sys.stdin.readline(65537))
+        with connect(os.environ.get('ARCHE_AGENT_SOCKET', AGENT_SOCKET), payload) as (result, _):
+            print(json.dumps(result))
+        return 0 if result['ok'] else 1
+    elif operation == 'stop':
+        stop(args.id, session_path(args.id))
+    elif operation in ('watch', 'take-over'):
+        view(args.id, 'watch' if operation == 'watch' else 'control', args.viewer)
+    elif operation in ('launch', 'run'):
+        command = args.command
+        if command and command[0] == '--':
+            command = command[1:]
+        print(json.dumps(request(owner_socket(args.id), operation, command=command)))
+    else:
+        print(json.dumps(request(owner_socket(args.id), operation)))
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (DesktopError, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        message = str(error)
+        print(f'arche-agent-desktop: {message}', file=sys.stderr)
+        if len(sys.argv) > 1 and sys.argv[1] == 'pick':
+            subprocess.run(['notify-send', 'Agent desktops', message], check=False)
+        sys.exit(1)

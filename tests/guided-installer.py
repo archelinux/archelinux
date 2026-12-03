@@ -57,7 +57,7 @@ for selection in (['arche-swayfx'], ['sway', 'arche-swayfx']):
     plan = package_plan(config)
     assert {'arche-swayfx', 'foot', 'grim', 'waybar'} <= set(plan) and 'sway' not in plan
 workflow_tools = {'worktrunk', 'herdr', 'lazyagents', 'difftastic', 'playwright', 'openspec', 'beads', 'ccusage'}
-optional_tools = {'paru', 'yazi', 'btop', 'arche-waybar-github', 'firefox'} | workflow_tools
+optional_tools = {'paru', 'yazi', 'btop', 'arche-waybar-github', 'firefox', 'arche-agent-desktop'} | workflow_tools
 assert optional_tools.isdisjoint(package_plan(ArchConfig.from_config({}, Arguments())))
 for name in sorted(optional_tools):
     config.arche_tools = [name]

@@ -1,5 +1,6 @@
 # Sourced by login shells only. Keep recovery VTs, SSH and root on the console.
-if [ -z "${WAYLAND_DISPLAY:-}" ] && [ -z "${DISPLAY:-}" ] &&
+# When a login screen (display manager) is enabled it starts the desktop instead.
+if [ ! -e /etc/systemd/system/display-manager.service ] && [ -z "${WAYLAND_DISPLAY:-}" ] && [ -z "${DISPLAY:-}" ] &&
    [ "${XDG_VTNR:-}" = 1 ] && [ -z "${SSH_CONNECTION:-}" ] &&
    [ "$(id -u)" != 0 ] && [ "$(tty 2>/dev/null)" = /dev/tty1 ] &&
    command -v sway >/dev/null 2>&1; then

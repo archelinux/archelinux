@@ -1,0 +1,25 @@
+#!/bin/sh
+# Start the archelinux desktop. The login screen runs this; it also works from a TTY.
+# Choose the compositor with an argument, ARCHE_SESSION, or ~/.config/arche/session.
+session=${1:-${ARCHE_SESSION:-}}
+choice=${XDG_CONFIG_HOME:-$HOME/.config}/arche/session
+if [ -z "$session" ] && [ -r "$choice" ]; then
+    read -r session < "$choice" || true
+fi
+session=${session:-sway}
+
+export XDG_SESSION_TYPE=wayland
+case $session in
+    sway)
+        export XDG_CURRENT_DESKTOP=sway XDG_SESSION_DESKTOP=sway
+        if grep -qE '^(nvidia|nouveau) ' /proc/modules 2>/dev/null; then
+            export WLR_NO_HARDWARE_CURSORS=1
+            exec sway --unsupported-gpu
+        fi
+        exec sway
+        ;;
+    *)
+        echo "arche-session: unknown session '$session'" >&2
+        exit 1
+        ;;
+esac

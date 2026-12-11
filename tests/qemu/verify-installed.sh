@@ -5,7 +5,7 @@ systemctl is-system-running --wait
 test -d /sys/firmware/efi
 uname -a
 pacman -Q arche-base arche-tui-stack arche-agentic-core linux-zen linux-lts
-uname -r | grep -q -- "-$expected"
+grep -q -- "-$expected" <<< "$(uname -r)"
 test "$(findmnt -no FSTYPE /)" = xfs
 test "$(findmnt -no FSTYPE /boot)" = vfat
 test "$(findmnt -no SOURCE /)" = /dev/vda2

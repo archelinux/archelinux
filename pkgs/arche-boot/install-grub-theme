@@ -1,0 +1,12 @@
+#!/bin/sh
+# Keep the GRUB theme next to grub.cfg. The root filesystem may be encrypted or
+# use XFS features GRUB cannot read, so the menu loads its theme from /boot.
+set -eu
+source=/usr/share/grub/themes/arche
+[ -f /boot/grub/grub.cfg ] || exit 0
+[ -d "$source" ] || exit 0
+mkdir -p /boot/grub/themes
+rm -rf /boot/grub/themes/arche.new
+cp -r "$source" /boot/grub/themes/arche.new
+rm -rf /boot/grub/themes/arche
+mv /boot/grub/themes/arche.new /boot/grub/themes/arche

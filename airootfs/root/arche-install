@@ -19,7 +19,7 @@ validate_partition() {
   [[ -b $1 && $(lsblk -dnro TYPE "$1") == part ]] || fail "Not a partition: $1"
   [[ $(lsblk -dnro PKNAME "$1") == "$(basename "$DISK")" ]] || fail "$1 is not on $DISK"
   ! findmnt -rn -S "$1" >/dev/null || fail "$1 is mounted; unmount it first"
-  ! swapon --noheadings --raw --show=NAME | grep -Fxq "$1" || fail "$1 is active swap"
+  ! grep -Fxq "$1" <<< "$(swapon --noheadings --raw --show=NAME)" || fail "$1 is active swap"
 }
 format_partitions() {
   mkfs.xfs -f -m reflink=1,crc=1 -i size=512 -d agcount=16 "$ROOT_PARTITION"
@@ -110,7 +110,7 @@ partition_unattended() {
   local device
   while read -r device; do
     ! findmnt -rn -S "$device" >/dev/null || fail "$device is mounted"
-    ! swapon --noheadings --raw --show=NAME | grep -Fxq "$device" || fail "$device is swap"
+    ! grep -Fxq "$device" <<< "$(swapon --noheadings --raw --show=NAME)" || fail "$device is swap"
   done < <(lsblk -nrpo NAME "$DISK")
   (( $(blockdev --getsize64 "$DISK") >= 19327352832 )) || fail 'Disk needs at least 18 GiB'
   printf 'label: gpt\nsize=1GiB,type=U\ntype=L\n' | sfdisk --wipe always "$DISK"

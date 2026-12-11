@@ -41,7 +41,7 @@ as_builder() {
   fi
 }
 stage_recipe() {
-  cp -rL "$1" "$2"
+  cp -RL "$1" "$2"
   if [[ -n $builder ]]; then chown -R "$builder:$builder" "$2"; fi
 }
 chmod 755 "$work"
@@ -56,7 +56,7 @@ fi
 # Register the local repository after building its first package.
 privileged cp -p /etc/pacman.conf "$work/pacman.conf.original"
 host_config_saved=true
-for name in basedpyright paru swayfx arche-zsh arche-base arche-swayfx arche-tui-stack arche-agentic-core arche-agent-desktop arche-cuda herdr lazyagents beads openspec ccusage playwright; do
+for name in basedpyright paru swayfx arche-zsh arche-boot arche-base arche-swayfx arche-tui-stack arche-agentic-core arche-agent-desktop arche-cuda herdr lazyagents beads openspec ccusage playwright; do
   stage_recipe "$root/pkgs/$name" "$work/$name"
   (
     cd "$work/$name"
@@ -84,4 +84,5 @@ for name in basedpyright paru swayfx arche-zsh arche-base arche-swayfx arche-tui
 done
 # Only mkarchiso consumes the local build repository. The installer uses signed stable.
 python3 "$root/scripts/configure-repo.py" "$root/pacman.conf" "$root/pacman.conf" "$repo"
+"$root/scripts/stage-boot-theme.sh" "$repo"/arche-boot-theme-*.pkg.tar.zst
 "$root/scripts/prepare-installer.sh"

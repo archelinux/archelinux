@@ -1,0 +1,5 @@
+[Desktop Entry]
+Name=archelinux
+Comment=Your archelinux tiling desktop
+Exec=arche-session
+Type=Application

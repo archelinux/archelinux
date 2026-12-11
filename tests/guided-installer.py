@@ -82,7 +82,7 @@ for selected in ([], ['spotify'], ['spotify-player'], ['spotify', 'spotify-playe
     assert ('firefox' in plan) == ('firefox' in selected)
     assert ('spotify-player' in plan) == ('spotify-player' in selected)
 with TemporaryDirectory() as target, patch('archinstall.arche.shutil.copytree'), patch('archinstall.arche.shutil.copyfile'):
-    installation = Mock(target=Path(target))
+    installation = Mock(target=Path(target), _kernel_params=[])
     prepared = ArchConfig.from_config({'arche_tools': ['google-chrome', 'spotify', 'sway']}, Arguments())
     prepare_target(installation, prepared)
     assert installation.arch_chroot.call_args_list[1:3] == [
@@ -90,6 +90,7 @@ with TemporaryDirectory() as target, patch('archinstall.arche.shutil.copytree'),
         call('flatpak install --system --noninteractive flathub com.google.Chrome com.spotify.Client', peek_output=True),
     ]
     installation.enable_service.assert_any_call('bluetooth.service')
+    installation.enable_service.assert_any_call('greetd.service')
 for tools, additional, desktop_id in (
     ([], [], None),
     (['firefox'], [], 'firefox.desktop'),
@@ -101,7 +102,7 @@ for tools, additional, desktop_id in (
     assert ('xdg-utils' in package_plan(prepared)) == bool(desktop_id)
     with TemporaryDirectory() as directory, patch('archinstall.arche.shutil.copytree'), patch('archinstall.arche.shutil.copyfile'):
         target = Path(directory)
-        prepare_target(Mock(target=target), prepared)
+        prepare_target(Mock(target=target, _kernel_params=[]), prepared)
         profile = target / 'etc/profile.d/arche-browser.sh'
         associations = target / 'etc/xdg/mimeapps.list'
         launcher = target / 'usr/local/bin/arche-chrome'
@@ -133,7 +134,7 @@ for key in ('arche_tools', 'disk_config', 'kernels', 'packages'):
 config = ArchConfig.from_config({'arche_tools': [], 'kernels': ['linux']}, Arguments())
 assert set(package_plan(config)) == {
     'arche-workspace-defaults', 'arche-maintenance', 'arche-zsh', 'fastfetch', 'iwd',
-    'android-tools', 'android-udev', 'libmtp',
+    'android-tools', 'android-udev', 'libmtp', 'arche-boot-theme', 'grub',
 }
 assert ArchConfig.from_config(config.safe_config(), Arguments()).arche_tools == []
 config.arche_tools = ['bat', 'nvidia-open-dkms', 'ollama']
@@ -178,3 +179,68 @@ config.disk_config = SimpleNamespace(config_type=DiskLayoutType.Pre_mount, mount
 review = installation_review(config)
 assert '/mnt' in review and 'Erase partition table' not in review
 print('Direct menu entry, title and final disk review passed')
+
+# Boot chain: themed GRUB, the archelinux splash, quiet kernel output and the login screen.
+from archinstall.arche import GRUB_SETTINGS, QUIET_BOOT, configure_boot, set_shell_variables
+from archinstall.lib.models.bootloader import Bootloader, BootloaderConfiguration, PlymouthTheme
+
+config = ArchConfig.from_config({}, Arguments())
+assert config.bootloader_config.bootloader == Bootloader.Grub
+assert config.bootloader_config.plymouth == PlymouthTheme.ARCHE and not config.bootloader_config.uki
+for uefi in (True, False):
+    default = BootloaderConfiguration.get_default(uefi)
+    assert default.bootloader == Bootloader.Grub and default.plymouth == PlymouthTheme.ARCHE
+assert BootloaderConfiguration.get_default(True, skip_boot=True).bootloader == Bootloader.NO_BOOTLOADER
+plan = package_plan(config)
+assert {'arche-boot-theme', 'grub', 'arche-greeter'} <= set(plan)
+assert 'arche-greeter' not in package_plan(ArchConfig.from_config({'arche_tools': ['bat']}, Arguments()))
+assert 'arche-greeter' in package_plan(ArchConfig.from_config({'arche_tools': ['arche-tui-stack']}, Arguments()))
+plain = ArchConfig.from_config({'bootloader_config': {'bootloader': 'Systemd-boot', 'uki': False, 'removable': False}}, Arguments())
+assert plain.bootloader_config.plymouth is None
+assert {'arche-boot-theme', 'grub'}.isdisjoint(package_plan(plain))
+splash_only = ArchConfig.from_config({'bootloader_config': {'bootloader': 'Limine', 'uki': False, 'removable': True,
+                                                            'plymouth': 'arche'}}, Arguments())
+assert 'arche-boot-theme' in package_plan(splash_only) and 'grub' not in package_plan(splash_only)
+reviewed = ArchConfig.from_config({}, Arguments())
+reviewed.disk_config = SimpleNamespace(config_type=DiskLayoutType.Pre_mount, mountpoint='/mnt')
+assert 'Boot: Grub with the archelinux menu theme, archelinux splash, tuigreet login screen.' in installation_review(reviewed)
+plain.disk_config = reviewed.disk_config
+assert 'Boot: Systemd-boot, text boot messages, tuigreet login screen.' in installation_review(plain)
+
+stock_grub = '''GRUB_DEFAULT=0
+GRUB_TIMEOUT=5
+GRUB_DISTRIBUTOR="Arch"
+GRUB_CMDLINE_LINUX_DEFAULT="loglevel=3 quiet"
+GRUB_GFXMODE=auto
+# Uncomment one of them for the gfx desired, a image background or a gfxtheme
+#GRUB_BACKGROUND="/path/to/wallpaper"
+#GRUB_THEME="/path/to/gfxtheme"
+GRUB_TIMEOUT=7
+'''
+with TemporaryDirectory() as directory:
+    target = Path(directory)
+    (target / 'etc/default').mkdir(parents=True)
+    (target / 'etc/default/grub').write_text(stock_grub)
+    theme = target / 'usr/share/grub/themes/arche'
+    theme.mkdir(parents=True)
+    (theme / 'theme.txt').write_text('title-text: ""\n')
+    installation = Mock(target=target, _kernel_params=['quiet'])
+    configure_boot(installation, config)
+    assert installation._kernel_params == ['quiet', *QUIET_BOOT]
+    configure_boot(installation, config)
+    assert installation._kernel_params == ['quiet', *QUIET_BOOT]
+    assert (target / 'boot/grub/themes/arche/theme.txt').exists()
+    written = (target / 'etc/default/grub').read_text().splitlines()
+    for key, value in GRUB_SETTINGS.items():
+        assert written.count(f'{key}={value}') == 1, key
+    assert not any(line.startswith('GRUB_TIMEOUT=') and line != 'GRUB_TIMEOUT=3' for line in written)
+    assert 'GRUB_CMDLINE_LINUX_DEFAULT="loglevel=3 quiet"' in written
+    assert '#GRUB_BACKGROUND="/path/to/wallpaper"' in written
+    plain_target = Mock(target=target / 'plain', _kernel_params=[])
+    configure_boot(plain_target, plain)
+    assert plain_target._kernel_params == QUIET_BOOT and not (target / 'plain/boot').exists()
+with TemporaryDirectory() as directory:
+    fresh = Path(directory) / 'grub'
+    set_shell_variables(fresh, {'GRUB_TIMEOUT': '3'})
+    assert fresh.read_text() == 'GRUB_TIMEOUT=3\n'
+print('Boot theme, splash, quiet boot, GRUB settings and login screen passed')

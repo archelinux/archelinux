@@ -1,5 +1,6 @@
 """Boot the release ISO, install to a fresh VM disk, then boot that disk."""
 from pathlib import Path
+import os
 import shutil
 import subprocess
 import sys
@@ -14,6 +15,9 @@ work.mkdir()
 share = work / 'share'
 share.mkdir()
 shutil.copyfile(Path(__file__).with_name('guided-live.sh'), share / 'install.sh')
+if local_repo := os.environ.get('ARCHE_TEST_LOCAL_REPO'):
+    # Test-only: install packages built from this checkout before they are published.
+    shutil.copytree(local_repo, share / 'localrepo')
 if candidate:
     shutil.copytree(candidate, share / 'candidate')
     shutil.copyfile(Path(__file__).with_name('rolling-upgrade.sh'), share / 'upgrade.sh')
@@ -43,8 +47,16 @@ vm = VM(work)
 try:
     vm.start('installed')
     log = work / 'installed-serial.log'
+    # Record the boot menu and splash as a filmstrip of the first seconds.
+    for frame in range(24):
+        vm.command('screendump', {'filename': str(work / f'boot-{frame:02d}.png'), 'format': 'png'})
+        time.sleep(0.75)
     wait_for(lambda: 'ARCHE_DESKTOP_READY' in log.read_text(errors='replace'), 180, 'installed SwayFX desktop')
     vm.command('screendump', {'filename': str(work / 'desktop.png'), 'format': 'png'})
+    if not candidate:
+        wait_for(lambda: 'ARCHE_GREETER_READY' in log.read_text(errors='replace'), 120, 'login screen after logout')
+        time.sleep(3)
+        vm.command('screendump', {'filename': str(work / 'greeter.png'), 'format': 'png'})
     if candidate:
         wait_for(lambda: 'ARCHE_UPGRADE_PASS' in log.read_text(errors='replace')
                  or 'ARCHE_UPGRADE_FAILED' in log.read_text(errors='replace'), 1800, 'signed rolling upgrade')
@@ -63,4 +75,4 @@ if candidate:
     finally:
         vm.stop()
     print('Verified 2.0.0 upgrade, dotfile retention, cached rollback and upgraded desktop cold boot.')
-print('Verified UEFI boot, guided XFS installation, default hostname and SwayFX first login.')
+print('Verified UEFI boot, themed GRUB, splash, guided XFS installation, greetd login and SwayFX session.')

@@ -1,6 +1,6 @@
 # Architecture and maintenance
 
-An Arch-based system for Neovim, tmux, and local agent workflows. TTY1 starts Sway on normal user login, with a titlebar-free Litho Dark desktop with a one-pixel focus outline and a subtle Arche logo over dark violet gradients. TTY2–6 remain console recovery sessions. The new installer provisions Zsh with Oh My Zsh. Local model services are opt-in.
+An Arch-based system for Neovim, tmux, and local agent workflows. The tuigreet login screen on TTY1 starts Sway, with a titlebar-free Litho Dark desktop with a one-pixel focus outline and a subtle Arche logo over dark violet gradients. TTY2–6 remain console recovery sessions. The new installer provisions Zsh with Oh My Zsh. Local model services are opt-in.
 
 ## Guided installer in new builds
 
@@ -14,7 +14,8 @@ The fixed XFS layout, mount tuning and unattended QEMU path described below refe
 
 - **Storage:** XFS with reflink and CRC enabled, 512-byte inodes, 16 allocation groups. Root mounts with `rw,noatime,nodiratime,logbufs=8,logbsize=256k,allocsize=64M` and fstab dump/fsck fields `0 0`.
 - **Kernels:** Arch's `linux-zen` and matching headers, plus `linux-lts` and headers. Zen is the permitted performance-kernel fallback; no CachyOS repository is required. LTS provides a recovery boot choice, not a security-hardening guarantee.
-- **Boot:** systemd-boot on UEFI (provided by `systemd`), GRUB on BIOS; Zen default, explicit LTS entry, two-second timeout. The live USB boots LTS.
+- **Boot:** a themed GRUB menu on UEFI and BIOS (package `arche-boot-theme`, copied to `/boot/grub/themes/arche` so it loads even when the root filesystem is encrypted). Zen is the first entry, LTS is under **Advanced options**, and the menu waits three seconds. The `arche` Plymouth splash covers kernel messages and asks for the LUKS passphrase. `loglevel=3 rd.udev.log_level=3` keeps the remaining boot output quiet. systemd-boot, Limine, UKIs and the stock Plymouth themes remain choices under **Bootloader** in the installer. The live USB boots LTS.
+- **Login:** desktop installs enable `greetd` with tuigreet (package `arche-greeter`, configuration in `/etc/greetd/arche.toml`). It starts `arche-session`, which runs Sway with the NVIDIA fallback below. Press F2 to choose another installed session and F12 for power options. Console-only installs keep the TTY login.
 - **Memory:** RAM-sized zstd ZRAM at priority 100; the requested VM, dirty-page and inotify tuning lives in `airootfs/etc/sysctl.d/99-arche-perf.conf`.
 - **Recovery:** weekly `paccache.timer` and a transaction hook retain three cached versions. `arche-rollback PACKAGE` selects the newest cached version older than the installed version using pacman's metadata and version ordering. It rejects prefix matches and missing history. This is package recovery, not a filesystem backup; related libraries may need coordinated downgrades. Only versions actually downloaded remain available.
 
@@ -114,7 +115,8 @@ configuration; Alt+Shift+e exits Sway. No upstream dotfile installer or personal
 cloud/service configuration is run. Media keys use WirePlumber and playerctl.
 
 Login hooks exist for Zsh and Bash. They require a local non-root TTY1
-session, no existing display, and no SSH connection. NVIDIA/nouveau detection
+session, no existing display, no SSH connection and no enabled login screen
+(they serve installs from 2.0.0 and earlier, which log in on the TTY). NVIDIA/nouveau detection
 sets `WLR_NO_HARDWARE_CURSORS=1` and passes `--unsupported-gpu`; this is a fallback,
 not a guarantee for every driver. No hook is added to the live root installer.
 `useradd -m -U -k /usr/share/arche/skel` copies all templates directly into the

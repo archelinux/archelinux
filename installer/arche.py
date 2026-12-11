@@ -65,6 +65,16 @@ TOOLS = {
 }
 DEFAULT_TOOLS = 'arche-swayfx tmux neovim bat eza ripgrep fd fzf zoxide direnv git git-delta lazygit jq base-devel go'.split()
 
+# Keep kernel and udev chatter off the screen; errors and the splash still show.
+QUIET_BOOT = ['loglevel=3', 'rd.udev.log_level=3']
+GRUB_THEME_DIR = 'boot/grub/themes/arche'
+GRUB_SETTINGS = {
+    'GRUB_DISTRIBUTOR': '"archelinux"',
+    'GRUB_TIMEOUT': '3',
+    'GRUB_GFXMODE': '"1920x1080,1280x720,auto"',
+    'GRUB_THEME': f'"/{GRUB_THEME_DIR}/theme.txt"',
+}
+
 
 def installation_review(config):
     from archinstall.lib.models.config import SummaryLevel
@@ -99,6 +109,7 @@ def installation_review(config):
             lines.append('Installer disk encryption is off.')
 
     lines.extend(['', 'New accounts use Zsh with Oh My Zsh.',
+                  boot_summary(config),
                   'Kernels: ' + ', '.join(config.kernels),
                   'Always installed: ' + ', '.join(ALWAYS_INSTALLED),
                   'Arche tools: ' + (', '.join(config.arche_tools) or 'none')])
@@ -172,12 +183,48 @@ def selected_browser(config):
     return None
 
 
+def bootloader_name(config):
+    settings = config.bootloader_config
+    return settings.bootloader.value if settings else None
+
+
+def themed_splash(config):
+    settings = config.bootloader_config
+    return bool(settings and settings.plymouth and settings.plymouth.value == 'arche')
+
+
+def uses_grub(config):
+    return bootloader_name(config) == 'Grub'
+
+
+def boot_summary(config):
+    loader = bootloader_name(config)
+    if not loader or loader == 'No bootloader':
+        return 'Boot: no bootloader is installed.'
+    parts = [f'Boot: {loader}' + (' with the archelinux menu theme' if uses_grub(config) else '')]
+    parts.append('archelinux splash' if themed_splash(config) else 'text boot messages')
+    if login_screen(config):
+        parts.append('tuigreet login screen')
+    return ', '.join(parts) + '.'
+
+
+def login_screen(config):
+    """A graphical session gets the greeter; console installs keep the TTY login."""
+    return bool({'sway', 'arche-swayfx', 'arche-tui-stack'}.intersection(config.arche_tools + config.packages))
+
+
 def package_plan(config):
     validate_tools(config.arche_tools)
     tools = ['flatpak' if name in FLATHUB_APPS else name for name in config.arche_tools]
     packages = [*ALWAYS_INSTALLED, *tools]
     if 'arche-swayfx' in packages and 'sway' in packages:
         packages.remove('sway')
+    if themed_splash(config) or uses_grub(config):
+        packages.append('arche-boot-theme')
+    if uses_grub(config):
+        packages.append('grub')
+    if login_screen(config):
+        packages.append('arche-greeter')
     sway_session = {'sway', 'arche-swayfx'}.intersection(packages + config.packages)
     if sway_session:
         packages.extend(SWAY_SESSION)
@@ -227,10 +274,40 @@ def configure_browser(target, browser):
         mimeapps.write(output, space_around_delimiters=False)
 
 
+def set_shell_variables(path, settings):
+    """Set KEY=value lines in a shell-style file, replacing active or commented entries."""
+    written = set()
+    lines = []
+    for line in path.read_text().splitlines() if path.exists() else []:
+        key = line.lstrip('# \t').split('=', 1)[0].strip()
+        if '=' not in line or key not in settings:
+            lines.append(line)
+        elif key not in written:
+            lines.append(f'{key}={settings[key]}')
+            written.add(key)
+    lines.extend(f'{key}={value}' for key, value in settings.items() if key not in written)
+    path.write_text('\n'.join(lines) + '\n')
+
+
+def configure_boot(installation, config):
+    """Theme GRUB and quiet the boot before archinstall writes the bootloader entries."""
+    target = installation.target
+    for parameter in QUIET_BOOT:
+        if parameter not in installation._kernel_params:
+            installation._kernel_params.append(parameter)
+    if uses_grub(config):
+        theme = target / GRUB_THEME_DIR
+        shutil.copytree(target / 'usr/share/grub/themes/arche', theme, dirs_exist_ok=True)
+        defaults = target / 'etc/default/grub'
+        defaults.parent.mkdir(parents=True, exist_ok=True)
+        set_shell_variables(defaults, GRUB_SETTINGS)
+
+
 def prepare_target(installation, config):
     target = installation.target
     packages = package_plan(config)
     installation.add_additional_packages(packages)
+    configure_boot(installation, config)
     installation.arch_chroot('arche-enable-rolling', peek_output=True)
     apps = [FLATHUB_APPS[name] for name in config.arche_tools if name in FLATHUB_APPS]
     if apps:
@@ -247,6 +324,8 @@ def prepare_target(installation, config):
     shutil.copyfile(target / 'usr/share/arche/zshrc', target / 'etc/skel/.zshrc')
     installation.arch_chroot('useradd -D -s /bin/zsh')
     installation.enable_service('paccache.timer')
+    if 'arche-greeter' in packages:
+        installation.enable_service('greetd.service')
     if 'bluez' in packages:
         installation.enable_service('bluetooth.service')
 

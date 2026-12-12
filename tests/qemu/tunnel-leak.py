@@ -356,9 +356,17 @@ fail ip netns exec ap ping -c2 -W2 $address
 fail curl -sS --max-time 5 --interface $wlan http://1.1.1.1/
 fail ping -c1 -W2 -I $wlan 10.77.0.1
 udp_probe $wlan
-raw_frames $wlan $address
+NO_EAPOL=1 raw_frames $wlan $address
 networkctl reconfigure $wlan
 arche-tunnel test --wait 90
+# iwd uses another address the next time it starts.
+systemctl restart iwd.service
+for attempt in $(seq 60); do
+  wlan=$(ip -br -4 addr | awk '$3 ~ /^10\.77\.0\./ {print $1}')
+  grep -q "$(cat /sys/class/net/${wlan:-lo}/address)" /tmp/ap.leases && break; sleep 1
+done
+echo "STATION $(cat /sys/class/net/$wlan/address)"
+cat /tmp/ap.leases
 sleep 3
 kill $sniffer
 kill $(cat /tmp/ap-dnsmasq.pid); pkill hostapd
@@ -793,29 +801,42 @@ def address(raw):
     return ipaddress.IPv4Address(bytes(raw))
 
 
-def dhcp_problems(frame, source):
-    """Identity checks on a DHCP client packet (RFC 7844 anonymity profile)."""
+# What systemd-networkd asks for with Anonymize=yes: the list in RFC 7844, the same for everyone who uses it.
+DHCP_PARAMETERS = bytes((1, 3, 6, 15, 31, 33, 43, 44, 46, 47, 121, 249, 252))
+
+
+def dhcp_problems(frame, source, subnet=SUBNET):
+    """A DHCP client packet may hold only these fields, and go only to everyone or to the DHCP server on the subnet."""
     ip_header = (frame[14] & 0x0f) * 4
-    bootp = frame[14 + ip_header + 8:]
+    sender, destination = address(frame[26:30]), address(frame[30:34])
+    bootp = frame[14 + ip_header + 8:14 + struct.unpack('!H', frame[16:18])[0]]
     problems = []
-    if bootp[0] != 1 or mac(bootp[28:34]) != source:
-        problems.append('chaddr differs from the frame source')
+    if sender not in subnet and int(sender):
+        problems.append(f'DHCP from {sender}')
+    if destination != ipaddress.IPv4Address('255.255.255.255') and destination not in subnet:
+        problems.append(f'DHCP to {destination}')
+    if bootp[:4] != bytes((1, 1, 6, 0)) or mac(bootp[28:34]) != source:
+        problems.append(f'not an Ethernet client request from the frame source: {bootp[:4].hex()} {bootp[28:34].hex()}')
+    if any(bootp[16:28]) or any(bootp[34:236]):
+        problems.append('DHCP fields that should be empty are not')
+    if bootp[12:16] != bytes(4) and address(bootp[12:16]) != sender:
+        problems.append(f'DHCP client address {address(bootp[12:16])} from {sender}')
     if bootp[236:240] != b'\x63\x82\x53\x63':
         return problems + ['no DHCP magic cookie']
-    options, index = {}, 240
+    index = 240
     while index < len(bootp) and bootp[index] != 255:
         if bootp[index] == 0:
             index += 1
             continue
         code, length = bootp[index], bootp[index + 1]
-        options[code] = bootp[index + 2:index + 2 + length]
+        value = bootp[index + 2:index + 2 + length]
         index += 2 + length
-    for code, name in ((12, 'host name'), (81, 'client FQDN'), (60, 'vendor class'), (77, 'user class'),
-                       (124, 'vendor identifying class'), (125, 'vendor information')):
-        if code in options:
-            problems.append(f'sends option {code} ({name}): {options[code]!r}')
-    if 61 in options and options[61] != b'\x01' + bootp[28:34]:
-        problems.append(f'client identifier is not the MAC address: {options[61].hex()}')
+        if not {53: length == 1 and value[0] in (1, 3, 4, 7), 57: length == 2, 55: value == DHCP_PARAMETERS,
+                50: length == 4 and address(value) in subnet, 54: length == 4 and address(value) in subnet,
+                61: value == b'\x01' + bootp[28:34]}.get(code, False):
+            problems.append(f'DHCP option {code}: {value!r}')
+    if any(bootp[index + 1:]):
+        problems.append(f'data after the DHCP options: {bootp[index + 1:].hex()}')
     return problems
 
 
@@ -837,13 +858,13 @@ def arp_problems(frame, source, subnet=SUBNET, pool=POOL):
 class Connection:
     """The guest's side of one TCP connection to the tunnel server, until its first TLS record is complete."""
 
-    def __init__(self, sequence):
-        self.start, self.data, self.verdict, self.frames = sequence + 1, bytearray(), None, []
+    def __init__(self, sequence, number):
+        self.start, self.number, self.data, self.verdict = sequence + 1, number, bytearray(), None
+        self.acknowledged = False  # the guest completed the TCP handshake
 
-    def add(self, sequence, payload, number):
+    def add(self, sequence, payload):
         """Returns False once the first record turns out not to be a REALITY ClientHello."""
         if self.verdict is None:
-            self.frames.append(number)
             if (sequence - self.start) % 2**32 == len(self.data):  # in order; retransmissions are ignored
                 self.data += payload
             if len(self.data) >= 5:
@@ -873,10 +894,10 @@ def rules_loaded_at(path):
     return last
 
 
-def analyze(path, port, secrets, after=0):
+def analyze(path, port, secrets, after=0, servers=(SERVER_IP,)):
     """Classify every frame the guest sent after frame number `after`. Returns (stats, unexpected, guest MACs)."""
     stats, unexpected, sources = collections.Counter(), [], set()
-    connections = {}  # guest port -> Connection
+    connections, opened = {}, []  # guest port -> its current Connection, and all of them
     for number, frame in enumerate(frames(path), 1):
         stats['total frames'] += 1
         source, ethertype = mac(frame[6:12]), struct.unpack('!H', frame[12:14])[0]
@@ -904,31 +925,35 @@ def analyze(path, port, secrets, after=0):
         if protocol == 17 and ports == (68, 67):
             stats['DHCP'] += 1
             unexpected.extend((number, problem) for problem in dhcp_problems(frame, source))
-            if sender not in POOL and str(sender) != '0.0.0.0':
-                unexpected.append((number, f'DHCP from {sender}'))
-        elif protocol == 6 and destination == SERVER_IP and ports[1] == port and sender in POOL:
+        elif protocol == 6 and destination in servers and ports[1] == port and sender in POOL:
             stats['TCP to the tunnel server'] += 1
             segment = frame[14 + ip_header:]
             flags, sequence = segment[13], struct.unpack('!I', segment[4:8])[0]
             payload = frame[14 + ip_header + (segment[12] >> 4) * 4:14 + struct.unpack('!H', frame[16:18])[0]]
             if flags & 0x02:
-                connections[ports[0]] = Connection(sequence)
-                stats['connections to the tunnel server'] += 1
+                if ports[0] not in connections or connections[ports[0]].start != sequence + 1:  # not a retransmission
+                    connections[ports[0]] = Connection(sequence, number)
+                    opened.append((ports[0], connections[ports[0]]))
+                    stats['connections to the tunnel server'] += 1
             connection = connections.get(ports[0])
-            if payload and not (connection and connection.add(sequence, payload, number)):
+            if connection and flags & 0x10:
+                connection.acknowledged = True
+            if payload and not (connection and connection.add(sequence, payload)):
                 unexpected.append((number, f'TCP to the server on a connection that did not start with a '
                                            f'REALITY ClientHello (port {ports[0]})'))
         else:
             unexpected.append((number, f'IPv4 protocol {protocol} from {sender} to {destination} ports {ports}'))
-    for guest_port, connection in connections.items():
-        if connection.verdict is None and connection.data:
-            unexpected.append((connection.frames[0], f'incomplete first TLS record to the server (port {guest_port})'))
+    for guest_port, connection in opened:
+        if connection.verdict is None and connection.acknowledged:
+            unexpected.append((connection.number, f'connection to the server without a ClientHello, {len(connection.data)} '
+                                                  f'bytes sent (port {guest_port})'))
     return stats, unexpected, sources
 
 
-def analyze_wifi(path, access_point, station, secrets):
-    """What the access point received from the guest: the handshake, DHCP and ARP only."""
-    stats, unexpected, subnet = collections.Counter(), [], ipaddress.IPv4Network('10.77.0.0/24')
+def analyze_wifi(path, access_point, stations, secrets):
+    """What the access point received from the guest: the handshake, DHCP and ARP only. stations is the
+    list of its addresses, one for each time iwd started."""
+    stats, unexpected, subnet, current = collections.Counter(), [], ipaddress.IPv4Network('10.77.0.0/24'), 0
     for number, frame in enumerate(frames(path), 1):
         source, ethertype = mac(frame[6:12]), struct.unpack('!H', frame[12:14])[0]
         if source == access_point:
@@ -940,8 +965,12 @@ def analyze_wifi(path, access_point, station, secrets):
             stats['made by the access point'] += 1
             continue
         stats['sent by guest'] += 1
-        if source != station:
-            unexpected.append((number, f'frame from {source}, not the station address'))
+        if source not in stations:
+            unexpected.append((number, f'frame from {source}, not a station address'))
+        elif source != stations[current]:  # the next start of iwd: the old address is never used again
+            if stations.index(source) < current:
+                unexpected.append((number, f'frame from the previous address {source}'))
+            current = stations.index(source)
         unexpected.extend((number, f'frame contains {secret!r}') for secret in secrets if secret in frame)
         if ethertype == 0x888e:
             stats['EAPOL'] += 1
@@ -950,7 +979,7 @@ def analyze_wifi(path, access_point, station, secrets):
             unexpected.extend((number, problem) for problem in arp_problems(frame, source, subnet, subnet))
         elif ethertype == 0x0800 and frame[23] == 17 and frame[34:38] == struct.pack('!HH', 68, 67):
             stats['DHCP'] += 1
-            unexpected.extend((number, problem) for problem in dhcp_problems(frame, source))
+            unexpected.extend((number, problem) for problem in dhcp_problems(frame, source, subnet))
         else:
             unexpected.append((number, f'ethertype {ethertype:#06x}: {frame[14:60].hex()}'))
     if not stats['DHCP']:
@@ -1056,10 +1085,10 @@ def main():
         server.stop()
         target.server.shutdown()
 
-    stats, unexpected = analyze_wifi(work / 'share/wifi.pcap', re.search(r'^AP ([0-9a-f:]+)$', wifi, re.M)[1],
-                                     station := re.search(r'^STATION ([0-9a-f:]+)$', wifi, re.M)[1], secrets)
+    stations = re.findall(r'^STATION ([0-9a-f:]+)$', wifi, re.M)
+    stats, unexpected = analyze_wifi(work / 'share/wifi.pcap', re.search(r'^AP ([0-9a-f:]+)$', wifi, re.M)[1], stations, secrets)
     stats['unexpected'] = len(unexpected)
-    results['wifi'] = dict(stats, guest_macs=[station])
+    results['wifi'] = dict(stats, guest_macs=stations)
     print('wifi: ' + ', '.join(f'{key} {value}' for key, value in stats.items()), flush=True)
     for number, problem in unexpected[:20]:
         print(f'  UNEXPECTED frame {number}: {problem}')

@@ -153,39 +153,69 @@ assert tunnel.summary(full) == '10.0.2.2:8443 (VLESS REALITY, cover site www.exa
 # Kill switch: the complete list of what may pass.
 rules = tunnel.kill_switch(server, 968, 976)
 assert UUID not in rules and PBK not in rules
-accepts = [line.strip() for line in rules.splitlines() if line.strip().endswith('accept')]
-assert accepts == [
+VIRTUAL = ('{ "bridge", "veth", "tun", "macvlan", "macvtap", "ipvlan", "ipvtap", "vlan", "dummy", "bond", "team", '
+           '"wireguard", "vxlan", "geneve", "vrf", "ifb" }')
+
+
+def accepts(rules):
+    return [line.strip() for line in rules.splitlines() if line.strip().endswith('accept')]
+
+
+assert accepts(rules) == [
     'iifname "lo" accept',
     'ct state established,related accept',
     'meta nfproto ipv4 udp sport 67 udp dport 68 accept',
-    'oifname "xray0" accept',
+    # Forwarding into the tunnel only from container and VM interfaces, never from the LAN.
+    'meta iifkind { "bridge", "veth", "tun" } oifname "xray0" accept',
     'iifname "xray0" ct state established,related accept',
     'oifname "lo" accept',
     'oifname "xray0" accept',
-    'meta skuid 968 ip daddr 203.0.113.7 tcp dport 443 accept',
-    'ip daddr 203.0.113.7 tcp dport 443 ct state established ct direction original accept',
-    'meta nfproto ipv4 meta skuid 976 udp sport 68 udp dport 67 accept',
+    'meta skuid 968 ip daddr 203.0.113.7 tcp dport 443 ct mark set ct mark or 0x10000000 meta mark set meta mark or 0x10000000 accept',
+    # Only connections Xray opened (ct mark), not any process's.
+    'ip daddr 203.0.113.7 tcp dport 443 ct mark & 0x10000000 == 0x10000000 ct state established ct direction original '
+    'meta mark set meta mark or 0x10000000 accept',
+    'meta nfproto ipv4 meta skuid 976 udp sport 68 udp dport 67 meta mark set meta mark or 0x10000000 accept',
     'iifname { "veth*", "vnet*", "tap*" } oifname { "veth*", "vnet*", "tap*" } accept',
-], accepts
-assert re.findall(r'type filter hook (\w+) priority filter; policy (\w+);', rules) == [
-    ('input', 'drop'), ('forward', 'drop'), ('output', 'drop'), ('forward', 'drop')]
-assert rules.index('delete table inet arche_tunnel') < rules.index('table inet arche_tunnel {')
-assert rules.index('delete table bridge arche_tunnel') < rules.index('table bridge arche_tunnel {')
+    # netdev egress on every interface: physical ones send only what this machine's stack marked.
+    'oifname "lo" accept',
+    f'meta oifkind {VIRTUAL} accept',
+    'meta mark & 0x10000000 == 0x10000000 ether type arp accept',
+    'ether type 0x888e accept',
+    'meta mark & 0x10000000 == 0x10000000 ip daddr 203.0.113.7 tcp dport 443 accept',
+    'meta mark & 0x10000000 == 0x10000000 udp sport 68 udp dport 67 accept',
+    'meta skuid 976 udp sport 68 udp dport 67 accept',
+], accepts(rules)
+hooks = r'type filter hook (\w+)(?: devices = \{ "\*" \})? priority filter; policy (\w+);'
+assert re.findall(hooks, rules) == [
+    ('input', 'drop'), ('forward', 'drop'), ('output', 'drop'), ('forward', 'drop'), ('output', 'accept'), ('egress', 'drop')]
+assert 'meta mark set meta mark or 0x10000000' in rules.split('table arp arche_tunnel {')[1]
+for family in tunnel.FAMILIES:
+    assert rules.index(f'delete table {family} arche_tunnel') < rules.index(f'table {family} arche_tunnel {{')
 assert 'flush ruleset' not in rules and 'ip6' not in rules
+# Without DHCP (while network services may still run with other settings), and with no server at all.
+quiet = tunnel.kill_switch(server, 968, 976, dhcp=False)
+assert [line for line in accepts(rules) if line not in accepts(quiet)] == [
+    'meta nfproto ipv4 meta skuid 976 udp sport 68 udp dport 67 meta mark set meta mark or 0x10000000 accept',
+    'meta mark & 0x10000000 == 0x10000000 udp sport 68 udp dport 67 accept', 'meta skuid 976 udp sport 68 udp dport 67 accept']
+closed = tunnel.kill_switch(None, 968, 976)
+assert '203.0.113.7' not in closed and 'udp dport 67' not in closed and 'skuid' not in closed
+assert re.findall(hooks, closed) == re.findall(hooks, rules)
 nft = shutil.which('nft')
 if nft:
-    with tempfile.NamedTemporaryFile('w', suffix='.nft') as ruleset:
-        ruleset.write(rules)
-        ruleset.flush()
-        command = [nft, '-c', '-f', ruleset.name]
-        if os.geteuid() != 0:
-            command = ['unshare', '--user', '--map-root-user', '--net', *command]
-        result = subprocess.run(command, capture_output=True, text=True, check=False)
-        if result.returncode and os.geteuid() != 0 and 'unshare' in result.stderr:
-            print('nft -c skipped: no user namespaces')
-        else:
+    for text in (rules, quiet, closed):
+        with tempfile.NamedTemporaryFile('w', suffix='.nft') as ruleset:
+            ruleset.write(text)
+            ruleset.flush()
+            command = [nft, '-c', '-f', ruleset.name]
+            if os.geteuid() != 0:
+                command = ['unshare', '--user', '--map-root-user', '--net', *command]
+            result = subprocess.run(command, capture_output=True, text=True, check=False)
+            if result.returncode and os.geteuid() != 0 and 'unshare' in result.stderr:
+                print('nft -c skipped: no user namespaces')
+                break
             assert result.returncode == 0, result.stderr
-            print('Kill switch ruleset passed nft -c')
+    else:
+        print('Kill switch rulesets passed nft -c')
 else:
     print('nft -c skipped: nft is not installed')
 

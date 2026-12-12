@@ -12,7 +12,7 @@ source=('arche-tunnel' 'arche-kill-switch.service' 'arche-tunnel.service' 'requi
         'nftables.service.conf' '00-arche-tunnel-ether.link' '00-arche-tunnel-ether.network'
         '00-arche-tunnel-wlan.network' '00-arche-tunnel-xray0.network' 'resolved.conf' 'timesyncd.conf'
         'sysctl.conf' 'iwd-main.conf' 'iwd.service.conf' 'tunnel.md')
-sha256sums=('8a2c373ca18b7e662b4e1b4df98b1b2c8889382cbd359c8321050239ef09eeb9' '2d367e87bc523b096226eb3ad8dbfafe42db7ea458271c509fea286e38de4edc'
+sha256sums=('462153de25f8fc3a2a960bdf83767b04aa5cf9e22f2fa1eabc349228fd47bb2b' '2d367e87bc523b096226eb3ad8dbfafe42db7ea458271c509fea286e38de4edc'
             'a403da01bdc79a5cbb91e866bfbe59d81905e8a037d616893d45fb749b4682db' 'a0cdbbdda4163b4aadfa5894f96308a554e37160b2d00aba95a6f66a8afbe8cf'
             '06a893c984ffd64230f661014b8038b1c807812037eafd478919930836b50522' '8bfdc8e1c5faa37f1d167775398499032a32fee0d74b6759bd61a525e7391ebb'
             '679b422e73e7be1e44d18513a5edafdd2973286a92c4e8c3cf07c9eccdbb9576' '0694546c6813bec2123207f5fae58058f4a00183fe885db318b77c85f083e553'

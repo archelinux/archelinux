@@ -6,7 +6,7 @@ The USB boots Linux LTS with networking firmware and starts the installer. Conne
 
 **Desktops.** **Profile** offers every desktop Arch's installer offers. Sway is selected by default and comes with the archelinux keys, bar and login screen. Other desktops install exactly as stock Arch would, with their own login screen and configuration.
 
-**What you get.** Sway opens an i3-style Sway desktop with Foot, LazyVim for Neovim, tmux, bat, ripgrep, fd, fzf and zoxide. Choose the login shell in **Shell**: Zsh with the Oh My Zsh `bureau` prompt (default), plain Zsh, Bash or Fish. The installer shows the selected tools. You can change them or clear the list for a console system. Paru, language servers, local model runtimes and CUDA are optional.
+**What you get.** Sway opens an i3-style Sway desktop with Foot, LazyVim for Neovim, tmux, bat, ripgrep, fd, fzf and zoxide. Choose the login shell in **Shell**: Zsh with the Oh My Zsh `bureau` prompt (default), plain Zsh, Bash or Fish. The installer shows the selected tools. You can change them. For a console system, choose **Minimal** in **Profile**. Paru, language servers, local model runtimes and CUDA are optional.
 
 **Browser setup.** If you select Firefox or Google Chrome in the installer, new sessions can open links in that browser from the desktop and terminal. If you select both, the first one in your selection sets the default.
 

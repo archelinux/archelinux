@@ -283,7 +283,7 @@ assert nftables['Service'] == {
     'ExecStopPost': ["/bin/sh -c '[ ! -e /etc/arche-tunnel/kill-switch.nft ] || exec /usr/bin/nft -f /etc/arche-tunnel/kill-switch.nft'"]}
 assert [line for line in (PACKAGE / 'nftables.nft').read_text().splitlines() if not line.startswith('#')] == [
     'include "/etc/nftables.conf"', 'include "/etc/arche-tunnel/kill-switch.nft"']
-assert 'nftables.nft containers.conf -t "$pkgdir/usr/lib/arche-tunnel"' in pkgbuild
+assert 'nftables.nft containers.conf other-managers.conf -t "$pkgdir/usr/lib/arche-tunnel"' in pkgbuild
 remove_hook, upgrade_hook = ini('arche-tunnel-remove.hook'), ini('arche-tunnel-upgrade.hook')
 assert remove_hook['Trigger'] == {'Operation': ['Remove'], 'Type': ['Package'], 'Target': ['arche-tunnel', 'xray']}
 assert remove_hook['Action']['When'] == ['PreTransaction'] and 'AbortOnFail' in remove_hook['Action']
@@ -353,6 +353,10 @@ assert ini('containers.conf') == {'Service': {
     'SystemCallErrorNumber': ['EPERM']}}
 for service_name in ('docker', 'containerd'):
     assert tunnel.MANAGED_LINKS[f'etc/systemd/system/{service_name}.service.d/arche-tunnel.conf'] == tunnel.SHARE / 'containers.conf'
+# Another network manager, which some desktops bring, does not start while the tunnel is on.
+assert ini('other-managers.conf') == {'Unit': {'ConditionPathExists': ['!/etc/arche-tunnel']}}
+for unit in (*tunnel.OTHER_MANAGERS, 'dhcpcd@.service', 'wpa_supplicant@.service'):
+    assert tunnel.MANAGED_LINKS[f'etc/systemd/system/{unit}.d/arche-tunnel.conf'] == tunnel.SHARE / 'other-managers.conf'
 sysctl = dict(line.split(' = ') for line in (PACKAGE / 'sysctl.conf').read_text().splitlines()
               if line and not line.startswith('#'))
 assert sysctl == {
@@ -369,6 +373,7 @@ installed = {
 installed.update({'/usr/lib/arche-tunnel/resolved.conf': 'resolved.conf', '/usr/lib/arche-tunnel/timesyncd.conf': 'timesyncd.conf',
                   '/usr/lib/arche-tunnel/sysctl.conf': 'sysctl.conf', '/usr/lib/arche-tunnel/iwd.service.conf': 'iwd.service.conf',
                   '/usr/lib/arche-tunnel/containers.conf': 'containers.conf',
+                  '/usr/lib/arche-tunnel/other-managers.conf': 'other-managers.conf',
                   '/usr/lib/systemd/system/arche-tunnel.service': 'arche-tunnel.service'})
 assert {str(target) for target in tunnel.MANAGED_LINKS.values()} == set(installed)
 
@@ -519,7 +524,7 @@ with tempfile.TemporaryDirectory() as directory:
             tables = 'blocked' if 'policy drop' in text else 'none'
 
         with patch.object(tunnel, 'require_root'), patch.object(tunnel, 'active', return_value=False), \
-                patch.object(tunnel, 'enabled', side_effect=lambda unit: unit != 'iwd.service'), \
+                patch.object(tunnel, 'enabled', side_effect=lambda unit: unit not in ('iwd.service', *tunnel.OTHER_MANAGERS[1:])), \
                 patch.object(tunnel, 'run', step), patch.object(tunnel, 'load_rules', load), \
                 patch.object(tunnel, 'reset_interfaces', side_effect=lambda factory: step('reset') or []), \
                 patch.object(tunnel, 'MANAGED_LINKS', links), patch.object(tunnel, 'XRAY_CONFIG', live['XRAY_CONFIG']), \
@@ -536,7 +541,7 @@ with tempfile.TemporaryDirectory() as directory:
             started.clear()
             assert run_cli('off')[0] == 0
             assert tables == 'none' and not tunnel.configured(Path('/')) and started == [
-                'systemd-networkd.service', 'systemd-resolved.service', 'systemd-timesyncd.service'], (started, tables)
+                'systemd-networkd.service', 'systemd-resolved.service', 'systemd-timesyncd.service', 'NetworkManager.service'], (started, tables)
     assert 8 < steps < 20, steps
     # An interface that keeps the address it had with the tunnel stays down.
     assert run_cli('set', '--root', directory, '-', stdin=BASE)[0] == 0

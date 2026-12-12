@@ -51,6 +51,8 @@ MANAGED_LINKS = {
     'etc/systemd/system/docker.service.d/arche-tunnel.conf': SHARE / 'containers.conf',
     'etc/systemd/system/containerd.service.d/arche-tunnel.conf': SHARE / 'containers.conf',
     'etc/systemd/system/multi-user.target.wants/arche-tunnel.service': UNITS / 'arche-tunnel.service',
+    **{f'etc/systemd/system/{unit}.service.d/arche-tunnel.conf': SHARE / 'other-managers.conf' for unit in
+       ('NetworkManager', 'dhcpcd', 'dhcpcd@', 'connman', 'wpa_supplicant', 'wpa_supplicant@', 'dhclient')},
 }
 NETWORK_SERVICES = ('systemd-networkd.service', 'systemd-resolved.service', 'systemd-timesyncd.service', 'iwd.service')
 CONTAINER_SERVICES = ('containerd.service', 'docker.service')
@@ -610,7 +612,8 @@ def command_set(args):
     load_rules(kill_switch(server, *uids(root), packet_mark(root), local=False))
     apply_sysctls(root)
     was_running = {unit: active(unit) for unit in NETWORK_SERVICES}
-    run('systemctl', 'stop', 'arche-tunnel.service', *NETWORK_SERVICES, check=False)
+    others = [unit for unit in OTHER_MANAGERS if active(unit)]
+    run('systemctl', 'stop', 'arche-tunnel.service', *NETWORK_SERVICES, *others, check=False)
     reset_interfaces()
     run('systemctl', 'daemon-reload')
     # Containers get the limits in containers.conf from the service that starts them.
@@ -623,6 +626,9 @@ def command_set(args):
     run('systemctl', 'restart', 'arche-tunnel.service')
     print(f'Tunnel on: all traffic goes to {summary(server)}.')
     print('The kill switch is active. Check with: arche-tunnel status')
+    if others:
+        print(f'{", ".join(others)} stays off while the tunnel is on. For Wi-Fi, run "systemctl enable --now iwd" and join '
+              'the network with iwctl.')
     if unlimited_containers():
         print(UNLIMITED_CONTAINERS, file=sys.stderr)
 
@@ -778,6 +784,7 @@ def command_off(args):
     # half-way would already use its normal settings, with the host name. An
     # earlier run may have stopped the services, so enabled ones start as well.
     start = [unit for unit in NETWORK_SERVICES if active(unit) or enabled(unit)]
+    start += [unit for unit in OTHER_MANAGERS if enabled(unit)]
     load_rules(BLOCK_ALL)
     try:
         unconfigure(root)
@@ -881,7 +888,8 @@ def command_status(args):
     else:
         print('Kill switch: NOT ACTIVE. Traffic can leave this machine outside the tunnel!')
         print('             Run "systemctl restart arche-kill-switch" or take the network down.')
-    print(f'Tunnel:      {"up" if tunnel else "DOWN (nothing gets through until it reconnects)"} ({TUN}, arche-tunnel.service)')
+    if not blocked:
+        print(f'Tunnel:      {"up" if tunnel else "DOWN (nothing gets through until it reconnects)"} ({TUN}, arche-tunnel.service)')
     if server:
         print(f'Server:      {server["address"]}:{server["port"]} (VLESS REALITY, cover site {server["server_name"]})')
     ipv6 = Path('/proc/sys/net/ipv6/conf/default/disable_ipv6')

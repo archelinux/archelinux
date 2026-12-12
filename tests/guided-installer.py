@@ -323,7 +323,7 @@ config.disk_config = SimpleNamespace(config_type=DiskLayoutType.Manual, lvm_conf
                                      disk_encryption=None, device_modifications=[drive])
 review = installation_review(config)
 for value in ('Use existing partition table', '/dev/example2', 'Reformat', 'xfs',
-              'encryption is off', 'bat', 'linux', 'Oh My Zsh'):
+              'Encryption: off', 'bat', 'linux', 'Oh My Zsh'):
     assert value in review, value
 drive.wipe = True
 assert 'Erase partition table' in installation_review(config)
@@ -331,7 +331,7 @@ config.disk_config.disk_encryption = SimpleNamespace(
     encryption_type=EncryptionType.LUKS, summary=lambda _: ['LUKS'], partitions=[part], lvm_volumes=[],
 )
 review = installation_review(config)
-assert 'Encrypt /' in review and 'encryption is off' not in review
+assert 'Encrypt /' in review and 'Encryption: off' not in review
 config.disk_config = SimpleNamespace(config_type=DiskLayoutType.Pre_mount, mountpoint='/mnt', has_default_btrfs_vols=lambda: False)
 review = installation_review(config)
 assert '/mnt' in review and 'Erase partition table' not in review
@@ -412,6 +412,9 @@ from archinstall.tui.components import ARCHE_THEME, TApp, _AppInstance
 
 assert all('archinstall' not in action.value.lower() for action in PostInstallationAction)
 assert not [item.text for item in menu._item_group.items if 'archinstall' in item.text.lower()]
+hostname_item = menu._item_group.find_by_key('hostname')
+inspected = hostname_item.preview_action(hostname_item)
+assert inspected.startswith('value\n') and inspected.endswith('files\n/etc/hostname'), inspected
 
 
 async def render_main_menu(size):
@@ -428,7 +431,8 @@ async def render_main_menu(size):
 for size in ((80, 25), (160, 50)):
     screen = asyncio.run(render_main_menu(size))
     lines = screen.splitlines()
-    assert lines[0].lstrip().startswith('archelinux installer') and 'minimal, transparent, yours.' in lines[0], lines[0]
-    assert len(lines) == size[1] and 'f1 Show/Hide help' in lines[-1], lines
-    assert 'Installer language' in screen and 'rchinstall' not in screen
-print('Branded header, footer hints and wording passed at 80x25 and 160x50')
+    assert lines[0].lstrip().startswith('archelinux') and 'disk none' in lines[0], lines[0]
+    assert ' uefi ' in lines[0] or ' bios ' in lines[0], lines[0]
+    assert len(lines) == size[1] and 'enter select' in lines[-1] and '? help' in lines[-1], lines
+    assert 'Installer language' in screen and 'rchinstall' not in screen and 'minimal, transparent' not in screen
+print('Status line, key line and wording passed at 80x25 and 160x50')

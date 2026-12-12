@@ -165,7 +165,7 @@ index 9b4b75d..5c7a872 100644
  		# deprecated: backwards compatibility
  		audio_config_args = args_config.get('audio_config', None)
 diff --git a/archinstall/lib/configuration.py b/archinstall/lib/configuration.py
-index d554730..72e8d7b 100644
+index d554730..476e394 100644
 --- a/archinstall/lib/configuration.py
 +++ b/archinstall/lib/configuration.py
 @@ -1,5 +1,6 @@
@@ -175,14 +175,14 @@ index d554730..72e8d7b 100644
  from archinstall.lib.args import USER_CONFIG_FILE, USER_CREDS_FILE, ArchConfig
  from archinstall.lib.log import debug
  from archinstall.lib.menu.helpers import Confirmation, Selection
-@@ -10,17 +11,16 @@ from archinstall.tui.result import ResultType
+@@ -10,19 +11,18 @@ from archinstall.tui.result import ResultType
  
  
  async def confirm_config(config: ArchConfig) -> bool:
 -	header = f'{tr("The specified configuration will be applied")}. '
 -	header += tr('Would you like to continue?') + '\n'
 -
-+	header = tr('Review the target disk and software. Start installation?')
++	header = 'Install with this configuration?'
  	group = MenuItemGroup.yes_no()
 -	group.set_preview_for_all(lambda _: config.user_config_to_json())
 +	group.set_focus_by_value(False)
@@ -195,8 +195,11 @@ index d554730..72e8d7b 100644
 -		preset=True,
 +		preset=False,
  		preview_location='bottom',
- 		preview_header=tr('Configuration preview'),
+-		preview_header=tr('Configuration preview'),
++		preview_header='Configuration',
  	).show()
+ 
+ 	if not result.get_value():
 diff --git a/archinstall/lib/disk/default_layouts.py b/archinstall/lib/disk/default_layouts.py
 index 2df9298..b3fa0c6 100644
 --- a/archinstall/lib/disk/default_layouts.py
@@ -229,7 +232,7 @@ index 2df9298..b3fa0c6 100644
  		_ = await Notify(text).show()
  		return []
 diff --git a/archinstall/lib/disk/disk_menu.py b/archinstall/lib/disk/disk_menu.py
-index d0dd518..f9f090a 100644
+index d0dd518..4ced427 100644
 --- a/archinstall/lib/disk/disk_menu.py
 +++ b/archinstall/lib/disk/disk_menu.py
 @@ -46,7 +46,7 @@ class DiskLayoutConfigurationMenu(AbstractSubMenu[DiskMenuConfig]):
@@ -256,7 +259,7 @@ index d0dd518..f9f090a 100644
  
  	if len(devices) < 1:
 -		await Notify(tr('No disks were detected. A disk is required to be able to install Arch Linux')).show()
-+		await Notify('No disks were detected. Installing archelinux requires a disk.').show()
++		await Notify('No disks found.').show()
  		return None
  
  	items = [
@@ -283,34 +286,187 @@ index d4d7c4b..3ccca71 100644
  		group = MenuItemGroup(items, sort_items=False)
  
 diff --git a/archinstall/lib/general/general_menu.py b/archinstall/lib/general/general_menu.py
-index 79b683e..e4d8ae6 100644
+index 79b683e..9afc388 100644
 --- a/archinstall/lib/general/general_menu.py
 +++ b/archinstall/lib/general/general_menu.py
-@@ -9,9 +9,9 @@ from archinstall.tui.result import ResultType
+@@ -9,19 +9,13 @@ from archinstall.tui.result import ResultType
  
  
  class PostInstallationAction(Enum):
 -	EXIT = tr('Exit archinstall')
-+	EXIT = 'Exit the installer'
- 	REBOOT = tr('Reboot system')
+-	REBOOT = tr('Reboot system')
 -	CHROOT = tr('chroot into installation for post-installation configurations')
-+	CHROOT = 'Open a shell in the installed system (chroot)'
++	EXIT = 'Exit'
++	REBOOT = 'Reboot'
++	CHROOT = 'Chroot'
  
  
  async def select_ntp(preset: bool = True) -> bool:
+-	header = tr('Would you like to use automatic time synchronization (NTP) with the default time servers?\n') + '\n'
+-	header += (
+-		tr(
+-			'Hardware time and other post-configuration steps might be required in order for NTP to work.\nFor more information, please check the Arch wiki',
+-		)
+-		+ '\n'
+-	)
++	header = 'Enable systemd-timesyncd?'
+ 
+ 	result = await Confirmation(
+ 		header=header,
+@@ -126,12 +120,11 @@ async def select_archinstall_language(languages: list[Language], preset: Languag
+ 
+ 
+ async def select_post_installation(elapsed_time: float | None = None) -> PostInstallationAction:
+-	header = 'Installation completed'
++	header = 'Installed'
+ 	if elapsed_time is not None:
+ 		minutes = int(elapsed_time // 60)
+ 		seconds = int(elapsed_time % 60)
+-		header += f' in {minutes}m{seconds}s' + '\n'
+-	header += tr('What would you like to do next?') + '\n'
++		header += f' in {minutes}m {seconds:02d}s'
+ 
+ 	items = [MenuItem(action.value, value=action) for action in PostInstallationAction]
+ 	group = MenuItemGroup(items)
 diff --git a/archinstall/lib/global_menu.py b/archinstall/lib/global_menu.py
-index e8e3cc8..6848ed7 100644
+index e8e3cc8..5e29f54 100644
 --- a/archinstall/lib/global_menu.py
 +++ b/archinstall/lib/global_menu.py
-@@ -1,5 +1,6 @@
- from typing import override
+@@ -1,5 +1,7 @@
+-from typing import override
++from collections.abc import Callable
++from typing import Any, override
  
-+from archinstall.arche import profile_error, root_layout_error, select_shell, select_tools
++from archinstall.arche import SHELLS, profile_error, root_layout_error, select_shell, select_tools
  from archinstall.default_profiles.profile import GreeterType
  from archinstall.lib.applications.application_menu import ApplicationMenu
  from archinstall.lib.args import ArchConfig
-@@ -63,7 +64,7 @@ class GlobalMenu(AbstractMenu[None]):
+@@ -32,10 +34,101 @@ from archinstall.lib.pacman.config import PacmanConfig
+ from archinstall.lib.pacman.pacman_menu import PacmanMenu
+ from archinstall.lib.translationhandler import Language, tr, translation_handler
+ from archinstall.lib.utils.format import as_table
+-from archinstall.tui.components import tui
++from archinstall.tui.components import WORKBENCH, tui
+ from archinstall.tui.menu_item import MenuItem, MenuItemGroup, MsgLevelType, PreviewResult
+ 
+ 
++def _bootloader_files(config: BootloaderConfiguration | None) -> list[str]:
++	match config.bootloader if config else None:
++		case Bootloader.Grub:
++			return ['/etc/default/grub', '/boot/grub/grub.cfg']
++		case Bootloader.Systemd:
++			return ['<esp>/loader/loader.conf', '/boot/loader/entries/']
++		case Bootloader.Limine:
++			return ['limine.conf', '/etc/pacman.d/hooks/99-limine.hook']
++		case Bootloader.Refind:
++			return ['refind_linux.conf', '/etc/pacman.d/hooks/99-refind.hook']
++		case Bootloader.Efistub:
++			return ['UEFI boot entries']
++	return []
++
++
++def _shell_files(shell: str | None) -> list[str]:
++	files = ['/etc/default/useradd']
++	if shell == 'zsh':
++		files.append('/etc/skel/.zshrc')
++	elif shell == 'fish':
++		files.append('/etc/skel/.config/fish/config.fish')
++	return files
++
++
++def _list(value: object) -> list[str]:
++	return sorted(str(entry) for entry in value) if isinstance(value, list | set | tuple) else []
++
++
++def _profile_effects(config: ProfileConfiguration | None) -> tuple[list[str], list[str], list[str]]:
++	if not config or not config.profile:
++		return [], [], []
++	profiles = [config.profile, *config.profile.current_selection]
++	packages = [package for profile in profiles for package in profile.packages]
++	if config.gfx_driver:
++		packages += [package.value for package in config.gfx_driver.gfx_packages()]
++	services = [service for profile in profiles for service in profile.services]
++	return [], list(dict.fromkeys(packages)), list(dict.fromkeys(services))
++
++
++# What each setting changes on the installed system: files, packages, services.
++_EFFECTS: dict[str, Callable[[Any], tuple[list[str], list[str], list[str]]]] = {
++	'locale_config': lambda _v: (['/etc/locale.gen', '/etc/locale.conf', '/etc/vconsole.conf'], [], []),
++	'mirror_config': lambda _v: (['/etc/pacman.d/mirrorlist', '/etc/pacman.conf'], [], []),
++	'disk_config': lambda _v: (['/etc/fstab', '/etc/mkinitcpio.conf'], [], []),
++	'swap': lambda v: (
++		(['/etc/systemd/zram-generator.conf'], ['zram-generator'], ['systemd-zram-setup@zram0']) if v and v.enabled else ([], [], [])
++	),
++	'bootloader_config': lambda v: (_bootloader_files(v), [], []),
++	'kernels': lambda v: ([], _list(v), []),
++	'firmware_optdeps': lambda v: ([], _list(v), []),
++	'arche_tools': lambda v: ([], _list(v), []),
++	'packages': lambda v: ([], _list(v), []),
++	'archinstall_language': lambda _v: ([], [], []),
++	'app_config': lambda _v: ([], [], []),
++	'hostname': lambda _v: (['/etc/hostname'], [], []),
++	'auth_config': lambda _v: (['/etc/passwd', '/etc/shadow', '/etc/sudoers.d/'], [], []),
++	'profile_config': lambda v: _profile_effects(v),
++	'arche_shell': lambda v: (_shell_files(v), list(SHELLS[v][2]) if v in SHELLS else [], []),
++	'network_config': lambda _v: (['/etc/systemd/network/'], ['iwd'], ['iwd', 'systemd-networkd', 'systemd-resolved']),
++	'pacman_config': lambda _v: (['/etc/pacman.conf'], [], []),
++	'timezone': lambda _v: (['/etc/localtime'], [], []),
++	'ntp': lambda v: ([], [], ['systemd-timesyncd']) if v else ([], [], []),
++}
++
++
++# Settings whose value is a package list: the inspector shows the list once.
++_PACKAGE_LISTS = ('kernels', 'firmware_optdeps', 'arche_tools', 'packages')
++
++
++def _inspector(key: str, preview: Callable[[MenuItem], str | PreviewResult | None] | None) -> Callable[[MenuItem], str | None]:
++	"""The inspector next to the main menu: the current value, then what it changes."""
++
++	def inspect(item: MenuItem) -> str | None:
++		value = preview(item) if preview else None
++		if isinstance(value, PreviewResult):
++			value = '\n'.join(message for message, _level in value.messages)
++		if value is None and item.value not in (None, [], ''):
++			value = str(item.value)
++		if value and '\n' not in value.strip() and ': ' in value:
++			value = value.split(': ', 1)[1]
++		files, packages, services = _EFFECTS[key](item.value)
++		if key in _PACKAGE_LISTS:
++			return f'packages\n' + ('\n'.join(packages) or 'none')
++		sections = [('value', value.strip() if value else 'not set')]
++		sections += [(label, '\n'.join(entries)) for label, entries in
++		             (('files', files), ('packages', packages), ('services', services)) if entries]
++		return '\n\n'.join(f'{label}\n{body}' for label, body in sections)
++
++	return inspect
++
++
+ class GlobalMenu(AbstractMenu[None]):
+ 	def __init__(
+ 		self,
+@@ -60,10 +153,28 @@ class GlobalMenu(AbstractMenu[None]):
+ 
+ 		super().__init__(self._item_group, config=arch_config, title=title)
+ 
++		WORKBENCH.sections = [item for item in self._item_group.items if item.key]
++		WORKBENCH.target = self._target_disk
++
++	def _target_disk(self) -> str | None:
++		disk_config: DiskLayoutConfiguration | None = self._item_group.find_by_key('disk_config').value
++		if not disk_config:
++			return None
++		if disk_config.config_type == DiskLayoutType.Pre_mount:
++			return str(disk_config.mountpoint)
++		return ' '.join(str(mod.device_path) for mod in disk_config.device_modifications) or None
++
  	def _get_menu_options(self) -> list[MenuItem]:
++		options = self._menu_options()
++		for item in options:
++			if item.key in _EFFECTS:
++				item.preview_action = _inspector(item.key, item.preview_action)
++		return options
++
++	def _menu_options(self) -> list[MenuItem]:
  		return [
  			MenuItem(
 -				text=tr('Archinstall language'),
@@ -318,16 +474,32 @@ index e8e3cc8..6848ed7 100644
  				action=self._select_archinstall_language,
  				preview_action=self._prev_archinstall_language,
  				key='archinstall_language',
-@@ -82,7 +83,7 @@ class GlobalMenu(AbstractMenu[None]):
+@@ -76,13 +187,13 @@ class GlobalMenu(AbstractMenu[None]):
+ 				key='locale_config',
+ 			),
+ 			MenuItem(
+-				text=tr('Mirrors and repositories'),
++				text=tr('Mirrors'),
+ 				action=self._mirror_configuration,
+ 				preview_action=self._prev_mirror_config,
  				key='mirror_config',
  			),
  			MenuItem(
 -				text=tr('Disk configuration'),
-+				text=tr('Disk configuration') + ' (filesystem, snapshots and encryption)',
++				text=tr('Disks'),
  				action=self._select_disk_config,
  				preview_action=self._prev_disk_config,
  				mandatory=True,
-@@ -119,7 +120,7 @@ class GlobalMenu(AbstractMenu[None]):
+@@ -111,7 +222,7 @@ class GlobalMenu(AbstractMenu[None]):
+ 				key='kernels',
+ 			),
+ 			MenuItem(
+-				text=tr('Additional firmware'),
++				text=tr('Firmware'),
+ 				value=[],
+ 				action=select_firmware_optdeps,
+ 				preview_action=self._prev_firmware_optdeps,
+@@ -119,7 +230,7 @@ class GlobalMenu(AbstractMenu[None]):
  			),
  			MenuItem(
  				text=tr('Hostname'),
@@ -336,7 +508,7 @@ index e8e3cc8..6848ed7 100644
  				action=select_hostname,
  				preview_action=self._prev_hostname,
  				key='hostname',
-@@ -136,6 +137,11 @@ class GlobalMenu(AbstractMenu[None]):
+@@ -136,6 +247,11 @@ class GlobalMenu(AbstractMenu[None]):
  				preview_action=self._prev_profile,
  				key='profile_config',
  			),
@@ -348,29 +520,43 @@ index e8e3cc8..6848ed7 100644
  			MenuItem(
  				text=tr('Applications'),
  				action=self._select_applications,
-@@ -146,7 +152,7 @@ class GlobalMenu(AbstractMenu[None]):
+@@ -144,9 +260,9 @@ class GlobalMenu(AbstractMenu[None]):
+ 				key='app_config',
+ 			),
  			MenuItem(
- 				text=tr('Network configuration'),
+-				text=tr('Network configuration'),
++				text=tr('Network'),
  				action=select_network,
 -				value={},
 +				value=NetworkConfiguration(type=NicType.ISO),
  				preview_action=self._prev_network_config,
  				key='network_config',
  			),
-@@ -157,6 +163,12 @@ class GlobalMenu(AbstractMenu[None]):
- 				preview_action=self._prev_pacman_config,
+@@ -158,7 +274,13 @@ class GlobalMenu(AbstractMenu[None]):
  				key='pacman_config',
  			),
-+			MenuItem(
-+				text='Arche software',
+ 			MenuItem(
+-				text=tr('Additional packages'),
++				text='Software',
 +				action=select_tools,
 +				key='arche_tools',
 +				preview_action=self._prev_additional_pkgs,
 +			),
- 			MenuItem(
- 				text=tr('Additional packages'),
++			MenuItem(
++				text=tr('Packages'),
  				action=self._select_additional_packages,
-@@ -216,6 +228,10 @@ class GlobalMenu(AbstractMenu[None]):
+ 				value=[],
+ 				preview_action=self._prev_additional_pkgs,
+@@ -172,7 +294,7 @@ class GlobalMenu(AbstractMenu[None]):
+ 				key='timezone',
+ 			),
+ 			MenuItem(
+-				text=tr('Automatic time sync (NTP)'),
++				text=tr('Time sync'),
+ 				action=select_ntp,
+ 				value=True,
+ 				preview_action=self._prev_ntp,
+@@ -216,6 +338,10 @@ class GlobalMenu(AbstractMenu[None]):
  			return item.has_value()
  
  		missing = set()
@@ -381,8 +567,17 @@ index e8e3cc8..6848ed7 100644
  
  		if (auth_config is None or auth_config.root_enc_password is None) and not (auth_config and auth_config.has_superuser()):
  			missing.add(
+@@ -279,7 +405,7 @@ class GlobalMenu(AbstractMenu[None]):
+ 		The options for the global menu are generated with a static text;
+ 		each entry of the menu needs to be updated with the new translation
+ 		"""
+-		new_options = self._get_menu_options()
++		new_options = self._menu_options()
+ 
+ 		for o in new_options:
+ 			if o.key is not None:
 diff --git a/archinstall/lib/installer.py b/archinstall/lib/installer.py
-index f6b0b2b..ef3e807 100644
+index f6b0b2b..2f69c52 100644
 --- a/archinstall/lib/installer.py
 +++ b/archinstall/lib/installer.py
 @@ -157,7 +157,7 @@ class Installer:
@@ -408,7 +603,7 @@ index f6b0b2b..ef3e807 100644
  				if not notified and time.monotonic() - started_wait > 5:
  					notified = True
 -					warn(tr('Time synchronization not completing, while you wait - check the docs for workarounds: https://archinstall.readthedocs.io/'))
-+					warn('Time synchronization has not completed yet. Check the network connection; installation continues once the clock is synchronized.')
++					warn('Waiting for time sync. Check the network.')
  
  				time_val = SysCommand('timedatectl show --property=NTPSynchronized --value').decode()
  				if time_val and time_val.strip() == 'yes':
@@ -580,7 +775,7 @@ index f12cc81..c214016 100644
  					return NetworkConfiguration(NicType.IWD)
  				case NicType.MANUAL:
 diff --git a/archinstall/lib/pacman/pacman.py b/archinstall/lib/pacman/pacman.py
-index 1847774..c2bb123 100644
+index 1847774..b97f8a4 100644
 --- a/archinstall/lib/pacman/pacman.py
 +++ b/archinstall/lib/pacman/pacman.py
 @@ -35,7 +35,7 @@ class Pacman:
@@ -588,7 +783,7 @@ index 1847774..c2bb123 100644
  
  			if time.monotonic() - started > (60 * 10):
 -				error(tr('Pre-existing pacman lock never exited. Please clean up any existing pacman sessions before using archinstall.'))
-+				error('A pacman lock from another session is still present. Close other pacman sessions before starting the installer.')
++				error('pacman is locked by another session.')
  				sys.exit(1)
  
  		return SysCommand(f'{default_cmd} {args}')
@@ -622,7 +817,7 @@ index 2a96f9b..a9798c2 100644
  				self._item_group.find_by_key('greeter').value = None
  			else:
 diff --git a/archinstall/main.py b/archinstall/main.py
-index 36885db..6c56467 100644
+index 36885db..c2d1ccc 100644
 --- a/archinstall/main.py
 +++ b/archinstall/main.py
 @@ -49,11 +49,11 @@ def _check_online(wifi_handler: WifiHandler | None = None) -> bool:
@@ -644,7 +839,7 @@ index 36885db..6c56467 100644
  
  	if os.getuid() != 0:
 -		print(tr('Archinstall requires root privileges to run. See --help for more.'))
-+		print('The installer requires root privileges. Start it with arche-install from the live system.')
++		print('Run arche-install as root.')
  		return 1
  
  	translation_handler.save_console_font()
@@ -664,14 +859,14 @@ index 36885db..6c56467 100644
  	)
  	warn(text)
 diff --git a/archinstall/scripts/guided.py b/archinstall/scripts/guided.py
-index 8bceabe..51f759a 100644
+index 8bceabe..4f70b27 100644
 --- a/archinstall/scripts/guided.py
 +++ b/archinstall/scripts/guided.py
 @@ -2,6 +2,7 @@ import os
  import sys
  import time
  
-+from archinstall.arche import finish_message, install_banner, prepare_channel, prepare_target, profile_error, root_layout_error, setup_network
++from archinstall.arche import finish_message, install_banner, install_result, prepare_channel, prepare_target, profile_error, root_layout_error, setup_network, stage
  from archinstall.lib.applications.application_handler import ApplicationHandler
  from archinstall.lib.args import ArchConfig, ArchConfigHandler
  from archinstall.lib.authentication.authentication_handler import AuthenticationHandler
@@ -712,16 +907,42 @@ index 8bceabe..51f759a 100644
  	)
  
  	result: ArchConfig | None = tui.run(global_menu)
-@@ -111,6 +103,8 @@ def perform_installation(
+@@ -85,8 +77,10 @@ def perform_installation(
+ 	) as installation:
+ 		# Mount all the drives to the desired mountpoint
+ 		if disk_config.config_type != DiskLayoutType.Pre_mount:
++			stage('Mounting', str(mountpoint))
+ 			installation.mount_ordered_layout()
+ 
++		stage('Checking', 'clock and keyring')
+ 		installation.sanity_check(
+ 			arch_config_handler.args.skip_ntp,
+ 			arch_config_handler.args.skip_wkd,
+@@ -100,6 +94,7 @@ def perform_installation(
+ 		if mirror_config := config.mirror_config:
+ 			installation.set_mirrors(mirror_list_handler, mirror_config, on_target=False)
+ 
++		stage('Installing', 'base system')
+ 		installation.minimal_installation(
+ 			optional_repositories=optional_repositories,
+ 			mkinitcpio=run_mkinitcpio,
+@@ -111,10 +106,15 @@ def perform_installation(
  		if mirror_config := config.mirror_config:
  			installation.set_mirrors(mirror_list_handler, mirror_config, on_target=True)
  
++		stage('Installing', 'software')
 +		prepare_target(installation, config)
 +
  		if config.swap and config.swap.enabled:
++			stage('Configuring', 'zram swap')
  			installation.setup_swap(algo=config.swap.algorithm)
  
-@@ -122,12 +116,7 @@ def perform_installation(
+ 		if config.bootloader_config and config.bootloader_config.bootloader != Bootloader.NO_BOOTLOADER:
++			stage('Installing', config.bootloader_config.bootloader.value)
+ 			installation.add_bootloader(
+ 				config.bootloader_config.bootloader,
+ 				config.bootloader_config.uki,
+@@ -122,27 +122,26 @@ def perform_installation(
  				config.bootloader_config.plymouth,
  			)
  
@@ -731,11 +952,52 @@ index 8bceabe..51f759a 100644
 -				installation,
 -				config.profile_config,
 -			)
++		stage('Configuring', 'network')
 +		setup_network(installation, config.network_config)
  
  		users = None
  		if config.auth_config:
-@@ -191,7 +180,7 @@ def perform_installation(
+ 			if config.auth_config.users:
+ 				users = config.auth_config.users
++				stage('Creating', ', '.join(user.username for user in users))
+ 				installation.create_users(config.auth_config.users)
+ 				auth_handler.setup_auth(installation, config.auth_config, config.hostname)
+ 
+ 		if app_config := config.app_config:
++			stage('Installing', 'applications')
+ 			application_handler.install_applications(installation, app_config)
+ 
+ 		if profile_config := config.profile_config:
+ 			profile_handler.install_profile_config(installation, profile_config)
+ 
+ 		if config.packages and config.packages[0] != '':
++			stage('Installing', 'packages')
+ 			installation.add_additional_packages(config.packages)
+ 
+ 		if timezone := config.timezone:
+@@ -174,6 +173,7 @@ def perform_installation(
+ 			snapshot_config = btrfs_options.snapshot_config if btrfs_options else None
+ 			snapshot_type = snapshot_config.snapshot_type if snapshot_config else None
+ 			if snapshot_type:
++				stage('Configuring', 'snapshots')
+ 				bootloader = config.bootloader_config.bootloader if config.bootloader_config else None
+ 				installation.setup_btrfs_snapshot(snapshot_type, bootloader)
+ 
+@@ -181,17 +181,20 @@ def perform_installation(
+ 		if cc := config.custom_commands:
+ 			run_custom_user_commands(cc, installation)
+ 
++		stage('Writing', '/etc/fstab')
+ 		installation.genfstab()
+ 
+ 		debug(f'Disk states after installing:\n{disk_layouts()}')
+ 
++		elapsed_time = time.monotonic() - start_time
++		install_result(elapsed_time)
++
+ 		if not arch_config_handler.args.silent:
+-			elapsed_time = time.monotonic() - start_time
+ 			action: PostInstallationAction = tui.run(lambda: select_post_installation(elapsed_time))
  
  			match action:
  				case PostInstallationAction.EXIT:
@@ -744,7 +1006,7 @@ index 8bceabe..51f759a 100644
  				case PostInstallationAction.REBOOT:
  					_ = os.system('reboot')  # type: ignore[deprecated]
  				case PostInstallationAction.CHROOT:
-@@ -213,6 +202,11 @@ def main(arch_config_handler: ArchConfigHandler | None = None) -> None:
+@@ -213,6 +216,11 @@ def main(arch_config_handler: ArchConfigHandler | None = None) -> None:
  	if not arch_config_handler.args.silent:
  		show_menu(arch_config_handler, mirror_list_handler)
  
@@ -756,7 +1018,7 @@ index 8bceabe..51f759a 100644
  	arch_config_handler.config.write_debug()
  	arch_config_handler.config.save()
  
-@@ -239,6 +233,9 @@ def main(arch_config_handler: ArchConfigHandler | None = None) -> None:
+@@ -239,12 +247,17 @@ def main(arch_config_handler: ArchConfigHandler | None = None) -> None:
  		if aborted:
  			return main(arch_config_handler)
  
@@ -766,11 +1028,19 @@ index 8bceabe..51f759a 100644
  	if arch_config_handler.config.disk_config:
  		fs_handler = FilesystemHandler(arch_config_handler.config.disk_config)
  
+ 		if not delayed_warning(tr('Starting device modifications in ')):
+ 			return main()
+ 
++		if arch_config_handler.config.disk_config.config_type != DiskLayoutType.Pre_mount:
++			stage('Partitioning', ' '.join(str(mod.device_path) for mod in arch_config_handler.config.disk_config.device_modifications))
+ 		fs_handler.perform_filesystem_operations()
+ 
+ 	perform_installation(
 diff --git a/archinstall/tui/components.py b/archinstall/tui/components.py
-index f8a86e1..5d2afd1 100644
+index f8a86e1..a2b9612 100644
 --- a/archinstall/tui/components.py
 +++ b/archinstall/tui/components.py
-@@ -2,19 +2,27 @@ import sys
+@@ -2,19 +2,28 @@ import sys
  from abc import ABC, abstractmethod
  from collections.abc import Awaitable, Callable
  from dataclasses import dataclass, replace
@@ -778,7 +1048,8 @@ index f8a86e1..5d2afd1 100644
 +from time import time
  from typing import Any, ClassVar, Literal, TypeVar, cast, override
  
-+from rich.segment import Segment
++from rich.color import Color
++from rich.segment import Segment, Segments
 +from rich.style import Style
  from rich.text import Text
  from textual import work
@@ -799,87 +1070,195 @@ index f8a86e1..5d2afd1 100644
  from textual.widgets.option_list import Option
  from textual.widgets.selection_list import Selection
  from textual.worker import WorkerCancelled
-@@ -26,6 +34,101 @@ from archinstall.tui.result import Result, ResultType
+@@ -26,6 +35,225 @@ from archinstall.tui.result import Result, ResultType
  
  ValueT = TypeVar('ValueT')
  
-+# Arche look. The Litho Dark palette is shared with the boot menu, the boot
-+# splash and the desktop: black ground, charcoal panels, #34363a lines and the
-+# muted mauve-grey #998f9f for whatever has focus.
++# Arche look: one quiet working surface on pitch black. Structure comes from
++# thin #34363a rules and text weight, not from filled panels. The active row
++# sits on a barely lighter ground with a thin #998f9f edge, the mauve-grey of
++# the boot menu and the desktop focus.
 +#
 +# The live ISO runs on the Linux console (TERM=linux), where Textual reduces
-+# every colour to the 16 console colours. The values below are chosen so that
-+# the reduction stays deliberate: grounds and panels become black, lines dark
-+# grey, secondary text and the focus bar light grey, body text white, and the
-+# status colours bright red, yellow and green. Bold is reserved for text that
-+# should turn bright white there; the focus bar uses plain dark text.
++# every colour to the 16 console colours, and console backgrounds can only be
++# the eight dark ones. The values below reduce deliberately: grounds and the
++# active row become black, rules and labels dark grey, body text and the edge
++# light grey, the active row and values bright white.
 +BRAND_NAME = 'archelinux'
-+BRAND_ROLE = 'installer'
-+BRAND_MOTTO = 'minimal, transparent, yours.'
++
++STRONG = '#ffffff'
++TEXT = '#c4c7ca'
++MUTED = '#8c8c8c'
++DIM = '#7a7d83'
++LINE = '#34363a'
++ROW = '#1a1a1a'
++ACCENT = '#998f9f'
++EDGE = '▌'  # left half block, present in every console font
 +
 +ARCHE_THEME = Theme(
 +	name='arche-litho-dark',
-+	primary='#998f9f',
-+	secondary='#8c8c8c',
-+	accent='#998f9f',
++	primary=ACCENT,
++	secondary=MUTED,
++	accent=ACCENT,
 +	foreground='#dadadc',
 +	background='#000000',
-+	surface='#1a1a1a',
-+	panel='#202226',
++	surface='#000000',
++	panel=ROW,
 +	success='#6dbf6d',
 +	warning='#e8c065',
 +	error='#d0605a',
 +	dark=True,
 +	variables={
-+		'arche-strong': '#ffffff',
-+		'arche-text': '#c4c7ca',
-+		'arche-muted': '#8c8c8c',
-+		'arche-line': '#34363a',
-+		'arche-on-accent': '#101419',
-+		'footer-background': '#1a1a1a',
-+		'footer-item-background': '#1a1a1a',
-+		'footer-key-foreground': '#998f9f',
-+		'footer-key-background': '#1a1a1a',
-+		'footer-description-foreground': '#8c8c8c',
-+		'footer-description-background': '#1a1a1a',
++		'arche-strong': STRONG,
++		'arche-text': TEXT,
++		'arche-muted': MUTED,
++		'arche-dim': DIM,
++		'arche-line': LINE,
++		'arche-row': ROW,
++		'footer-background': '#000000',
++		'footer-item-background': '#000000',
++		'footer-key-foreground': TEXT,
++		'footer-key-background': '#000000',
++		'footer-description-foreground': MUTED,
++		'footer-description-background': '#000000',
 +		'input-cursor-background': '#dadadc',
 +		'input-cursor-foreground': '#000000',
 +	},
 +)
 +
 +
-+def _image_version() -> str:
-+	"""The live image date that mkarchiso writes to /version, if this is the ISO."""
-+	try:
-+		return Path('/version').read_text().strip()[:16]
-+	except OSError:
-+		return ''
-+
-+
 +class _ConsoleScrollBarRender(ScrollBarRender):
-+	"""Scrollbars made of whole cells. Console fonts lack the eighth-block glyphs."""
++	"""A slim half-block thumb on a black track, in glyphs every console font has."""
 +
-+	VERTICAL_BARS: ClassVar[list[str]] = [' ']
-+	HORIZONTAL_BARS: ClassVar[list[str]] = [' ']
++	@classmethod
++	@override
++	def render_bar(
++		cls,
++		size: int = 25,
++		virtual_size: float = 50,
++		window_size: float = 20,
++		position: float = 0,
++		thickness: int = 1,
++		vertical: bool = True,
++		back_color: Color = Color.parse('#000000'),
++		bar_color: Color = Color.parse(DIM),
++	) -> Segments:
++		back = Style(bgcolor=back_color)
++		size = int(size)
++		segments = [Segment(' ' * (thickness if vertical else 1), back)] * size
++		if window_size and size and virtual_size and size != virtual_size:
++			thumb = max(1, round(window_size * size / virtual_size))
++			travel = virtual_size - window_size
++			start = round((size - thumb) * position / travel) if travel > 0 else 0
++			glyph = '▐' * thickness if vertical else '▄'
++			style = Style(color=bar_color, bgcolor=back_color, meta={'@mouse.down': 'grab'})
++			segments[start : start + thumb] = [Segment(glyph, style)] * len(segments[start : start + thumb])
++		if vertical:
++			return Segments(segments, new_lines=True)
++		return Segments((segments + [Segment.line()]) * thickness, new_lines=False)
 +
 +
 +ScrollBar.renderer = _ConsoleScrollBarRender
 +
 +
-+class _BrandHeader(Horizontal):
-+	"""The bar at the top of every installer screen."""
++class _Workbench:
++	"""Where the user is in the main menu, and the facts the status line shows."""
++
++	def __init__(self) -> None:
++		self.sections: list[MenuItem] = []
++		self.section = ''
++		self.target: Callable[[], str | None] | None = None
++
++	def enter(self, item: MenuItem) -> bool:
++		if not any(item is section for section in self.sections):
++			return False
++		self.section = item.text
++		return True
++
++
++WORKBENCH = _Workbench()
++
++
++def _network_online() -> bool:
++	try:
++		return any(
++			path.name != 'lo' and (path / 'operstate').read_text().strip() == 'up'
++			for path in Path('/sys/class/net').iterdir()
++		)
++	except OSError:
++		return False
++
++
++class _StatusLine(Horizontal):
++	"""The top line: where the user is on the left, the target facts on the right."""
 +
 +	def __init__(self, title: str | None = None) -> None:
-+		super().__init__(classes='brand-header')
++		super().__init__(classes='status-line')
 +		self._title = title or BRAND_NAME
 +
 +	@override
 +	def compose(self) -> ComposeResult:
-+		yield Label(self._title, classes='brand-name')
-+		yield Label(BRAND_ROLE, classes='brand-role')
-+		yield Label(BRAND_MOTTO, classes='brand-motto')
-+		if version := _image_version():
-+			yield Label(version, classes='brand-version')
++		yield Label('', id='status-where')
++		yield Label('', id='status-facts')
++
++	def on_mount(self) -> None:
++		self.refresh_state()
++
++	def refresh_state(self) -> None:
++		where = Text(self._title, style=STRONG)
++		if WORKBENCH.section:
++			where.append('  ')
++			where.append('/', style=DIM)
++			where.append('  ')
++			where.append(WORKBENCH.section, style=TEXT)
++		self.query_one('#status-where', Label).update(where)
++
++		target = None
++		if WORKBENCH.target is not None:
++			try:
++				target = WORKBENCH.target()
++			except Exception:
++				target = None
++		facts = Text(no_wrap=True)
++		facts.append('disk', style=DIM)
++		facts.append(' ')
++		facts.append(target or 'none', style=TEXT)
++		facts.append('   ')
++		facts.append('uefi' if Path('/sys/firmware/efi').is_dir() else 'bios', style=TEXT)
++		facts.append('   ')
++		facts.append('online' if _network_online() else 'offline', style=TEXT)
++		self.query_one('#status-facts', Label).update(facts)
++
++
++class _KeyLine(Footer):
++	"""The bottom line: the keys that work here, most used first."""
++
++	_ORDER: ClassVar[list[str]] = ['enter', 'space', 'h/l', '/', 'esc', '^c', '?', '^q']
++
++	def __init__(self, extra: dict[str, str] | None = None) -> None:
++		super().__init__()
++		self._extra = extra or {}
++
++	@override
++	def compose(self) -> ComposeResult:
++		if not self._bindings_ready:
++			return
++		hints = dict(self._extra)
++		for _node, binding, enabled, _tooltip in self.screen.active_bindings.values():
++			if binding.show and enabled and binding.description:
++				hints.setdefault(self.app.get_key_display(binding), binding.description.lower())
++
++		def rank(key: str) -> int:
++			return self._ORDER.index(key) if key in self._ORDER else self._ORDER.index('?')
++
++		line = Text(no_wrap=True, overflow='crop')
++		for key in sorted(hints, key=rank):
++			if line:
++				line.append('    ')
++			line.append(key, style=TEXT)
++			line.append(' ')
++			line.append(hints[key], style=DIM)
++		yield Label(line, classes='key-line')
 +
 +
 +class _Pulse(LoadingIndicator):
@@ -898,10 +1277,44 @@ index f8a86e1..5d2afd1 100644
 +			pulse.append('■', style='#ffffff' if index == step else '#4d4d4d')
 +		return pulse
 +
++
++# Field labels of the inspector panel next to the main menu.
++INSPECTOR_LABELS = ('value', 'files', 'packages', 'services')
++
++
++def _inspector_text(preview: str) -> Text:
++	text = Text()
++	for index, line in enumerate(preview.split('\n')):
++		if index:
++			text.append('\n')
++		if line in INSPECTOR_LABELS:
++			text.append(line, style=DIM)
++		else:
++			text.append(line)
++	return text
++
  
  def _update_preview(widget: Label, result: str | PreviewResult | None) -> None:
  	if result is None:
-@@ -79,7 +182,6 @@ class LoadingScreen(BaseScreen[ValueT]):
+@@ -33,7 +261,7 @@ def _update_preview(widget: Label, result: str | PreviewResult | None) -> None:
+ 		return
+ 
+ 	if isinstance(result, str):
+-		widget.update(result)
++		widget.update(_inspector_text(result))
+ 	else:
+ 		text = Text()
+ 		for i, (message, level) in enumerate(result.messages):
+@@ -57,7 +285,7 @@ def _translate_bindings(source: BindingsMap | None, target: BindingsMap) -> None
+ 
+ class BaseScreen(Screen[Result[ValueT]]):
+ 	BINDINGS: ClassVar = [
+-		Binding('escape', 'cancel_operation', 'Cancel', show=True),
++		Binding('escape', 'cancel_operation', 'Back', show=True),
+ 		Binding('ctrl+c', 'reset_operation', 'Reset', show=True),
+ 	]
+ 
+@@ -79,7 +307,6 @@ class LoadingScreen(BaseScreen[ValueT]):
  	CSS = """
  	LoadingScreen {
  		align: center middle;
@@ -909,7 +1322,7 @@ index f8a86e1..5d2afd1 100644
  	}
  
  	.content-container {
-@@ -90,11 +192,18 @@ class LoadingScreen(BaseScreen[ValueT]):
+@@ -90,11 +317,18 @@ class LoadingScreen(BaseScreen[ValueT]):
  		margin-top: 2;
  		margin-bottom: 2;
  
@@ -928,11 +1341,11 @@ index f8a86e1..5d2afd1 100644
  	}
  	"""
  
-@@ -115,12 +224,14 @@ class LoadingScreen(BaseScreen[ValueT]):
+@@ -115,14 +349,16 @@ class LoadingScreen(BaseScreen[ValueT]):
  
  	@override
  	def compose(self) -> ComposeResult:
-+		yield _BrandHeader()
++		yield _StatusLine()
 +
  		with Vertical(classes='content-container'):
  			if self._header:
@@ -942,9 +1355,12 @@ index f8a86e1..5d2afd1 100644
 -			yield Center(LoadingIndicator())
 +			yield Center(_Pulse())
  
- 		yield Footer()
+-		yield Footer()
++		yield _KeyLine()
  
-@@ -134,7 +245,7 @@ class LoadingScreen(BaseScreen[ValueT]):
+ 	def on_mount(self) -> None:
+ 		_translate_bindings(self._merged_bindings, self._bindings)
+@@ -134,7 +370,7 @@ class LoadingScreen(BaseScreen[ValueT]):
  		self._set_cursor()
  
  	def _set_cursor(self) -> None:
@@ -953,11 +1369,24 @@ index f8a86e1..5d2afd1 100644
  		self.app.cursor_position = Offset(label.region.x, label.region.y)
  		self.app.refresh()
  
-@@ -164,9 +275,10 @@ class _Button(Button):
+@@ -150,6 +386,12 @@ class LoadingScreen(BaseScreen[ValueT]):
+ 		_ = self.dismiss()
+ 
+ 
++def _edge_style(strip: Strip) -> Style:
++	"""The accent edge on the ground of the row it marks."""
++	ground = next((segment.style.bgcolor for segment in strip if segment.style and segment.style.bgcolor), None)
++	return Style(color=ACCENT, bgcolor=ground)
++
++
+ class _Input(Input):
+ 	@override
+ 	def on_mount(self) -> None:
+@@ -164,17 +406,31 @@ class _Button(Button):
  
  
  class _OptionList(OptionList):
-+	# Arrow keys are not listed in the footer so the hints fit an 80-column console.
++	# Arrow keys are not listed in the key line so the hints fit an 80-column console.
  	BINDINGS: ClassVar = [
 -		Binding('down', 'cursor_down', 'Down', show=True),
 -		Binding('up', 'cursor_up', 'Up', show=True),
@@ -965,16 +1394,45 @@ index f8a86e1..5d2afd1 100644
 +		Binding('up', 'cursor_up', 'Up', show=False),
  		Binding('j', 'cursor_down', 'Down', show=False),
  		Binding('k', 'cursor_up', 'Up', show=False),
++		Binding('enter', 'select', 'Select', show=True),
  	]
-@@ -189,7 +301,6 @@ class OptionListScreen(BaseScreen[ValueT]):
+ 
+ 	@override
+ 	def on_mount(self) -> None:
+ 		_translate_bindings(self._merged_bindings, self._bindings)
+ 
++	@override
++	def render_line(self, y: int) -> Strip:
++		# Mark the active row with a thin accent edge in its left padding cell.
++		strip = super().render_line(y)
++		try:
++			index, _offset = self._lines[self.scroll_offset.y + y]
++		except IndexError:
++			return strip
++		if index != self.highlighted or strip.cell_length < 1:
++			return strip
++		return Strip.join([Strip([Segment(EDGE, _edge_style(strip))]), strip.crop(1)])
++
+ 
+ class OptionListScreen(BaseScreen[ValueT]):
+ 	"""
+@@ -187,9 +443,12 @@ class OptionListScreen(BaseScreen[ValueT]):
+ 
+ 	CSS = """
  	OptionListScreen {
- 		align-horizontal: center;
- 		align-vertical: middle;
+-		align-horizontal: center;
+-		align-vertical: middle;
 -		background: transparent;
++		align-horizontal: left;
++		align-vertical: top;
++	}
++
++	.content-container Center {
++		align-horizontal: left;
  	}
  
  	.content-container {
-@@ -197,8 +308,9 @@ class OptionListScreen(BaseScreen[ValueT]):
+@@ -197,8 +456,9 @@ class OptionListScreen(BaseScreen[ValueT]):
  		height: 1fr;
  		max-height: 100%;
  
@@ -985,7 +1443,7 @@ index f8a86e1..5d2afd1 100644
  
  		background: transparent;
  	}
-@@ -208,7 +320,7 @@ class OptionListScreen(BaseScreen[ValueT]):
+@@ -208,7 +468,7 @@ class OptionListScreen(BaseScreen[ValueT]):
  		height: auto;
  		max-height: 100%;
  
@@ -994,7 +1452,7 @@ index f8a86e1..5d2afd1 100644
  
  		background: transparent;
  	}
-@@ -219,20 +331,12 @@ class OptionListScreen(BaseScreen[ValueT]):
+@@ -219,20 +479,12 @@ class OptionListScreen(BaseScreen[ValueT]):
  		min-width: 15%;
  		max-height: 1fr;
  
@@ -1019,17 +1477,35 @@ index f8a86e1..5d2afd1 100644
  	}
  	"""
  
-@@ -293,8 +397,7 @@ class OptionListScreen(BaseScreen[ValueT]):
+@@ -293,8 +545,7 @@ class OptionListScreen(BaseScreen[ValueT]):
  
  	@override
  	def compose(self) -> ComposeResult:
 -		if self._title:
 -			yield Label(self._title, classes='app-header')
-+		yield _BrandHeader(self._title)
++		yield _StatusLine(self._title)
  
  		with Vertical(classes='content-container'):
  			if self._header:
-@@ -397,8 +500,8 @@ class OptionListScreen(BaseScreen[ValueT]):
+@@ -324,7 +575,7 @@ class OptionListScreen(BaseScreen[ValueT]):
+ 		if self._filter:
+ 			yield _Input(placeholder='/filter', id='filter-input')
+ 
+-		yield Footer()
++		yield _KeyLine()
+ 
+ 	def on_mount(self) -> None:
+ 		_translate_bindings(self._merged_bindings, self._bindings)
+@@ -360,6 +611,8 @@ class OptionListScreen(BaseScreen[ValueT]):
+ 	def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
+ 		if event.option.id:
+ 			self._set_preview(event.option.id)
++			if WORKBENCH.enter(self._group.find_by_id(event.option.id)):
++				self.query_one(_StatusLine).refresh_state()
+ 
+ 		self._set_cursor()
+ 
+@@ -397,8 +650,8 @@ class OptionListScreen(BaseScreen[ValueT]):
  
  class _SelectionList(SelectionList[ValueT]):
  	BINDINGS: ClassVar = [
@@ -1040,37 +1516,48 @@ index f8a86e1..5d2afd1 100644
  		Binding('j', 'cursor_down', 'Down', show=False),
  		Binding('k', 'cursor_up', 'Up', show=False),
  		Binding('space', 'select', 'Toggle', show=True),
-@@ -408,6 +511,21 @@ class _SelectionList(SelectionList[ValueT]):
+@@ -408,6 +661,24 @@ class _SelectionList(SelectionList[ValueT]):
  	def on_mount(self) -> None:
  		_translate_bindings(self._merged_bindings, self._bindings)
  
 +	@override
 +	def render_line(self, y: int) -> Strip:
 +		# Draw the toggle as [X] / [ ], like the table selections, instead of
-+		# Textual's half-block button that console fonts cannot show.
-+		segments = list(super().render_line(y))
++		# Textual's half-block button that console fonts cannot show, behind
++		# the edge cell that marks the active row.
++		strip = super().render_line(y)
++		segments = list(strip)
 +		button = (ToggleButton.BUTTON_LEFT, ToggleButton.BUTTON_INNER, ToggleButton.BUTTON_RIGHT)
 +		if len(segments) < 4 or tuple(segment.text for segment in segments[:3]) != button:
-+			return Strip(segments)
++			return strip
 +
 +		index = self.scroll_offset.y + y
 +		marked = self.get_option_at_index(index).value in self._selected
-+		box_style = segments[1].style
-+		gap = Style(bgcolor=box_style.bgcolor) if box_style else None
-+		return Strip([Segment('[X]' if marked else '[ ]', box_style), Segment(' ', gap), *segments[4:]])
++		ground = Style(bgcolor=_edge_style(Strip(segments[4:])).bgcolor)
++		edge = Segment(EDGE, _edge_style(Strip(segments[4:]))) if index == self.highlighted else Segment(' ', ground)
++		box = Segment('[X]' if marked else '[ ]', segments[1].style)
++		return Strip([edge, Segment(' ', ground), box, Segment(' ', ground), *segments[4:]]).crop(0, strip.cell_length)
 +
  
  class SelectListScreen(BaseScreen[ValueT]):
  	"""
-@@ -423,7 +541,6 @@ class SelectListScreen(BaseScreen[ValueT]):
+@@ -421,9 +692,12 @@ class SelectListScreen(BaseScreen[ValueT]):
+ 
+ 	CSS = """
  	SelectListScreen {
- 		align-horizontal: center;
- 		align-vertical: middle;
+-		align-horizontal: center;
+-		align-vertical: middle;
 -		background: transparent;
++		align-horizontal: left;
++		align-vertical: top;
++	}
++
++	.content-container Center {
++		align-horizontal: left;
  	}
  
  	.content-container {
-@@ -431,8 +548,9 @@ class SelectListScreen(BaseScreen[ValueT]):
+@@ -431,8 +705,9 @@ class SelectListScreen(BaseScreen[ValueT]):
  		height: 1fr;
  		max-height: 100%;
  
@@ -1081,7 +1568,7 @@ index f8a86e1..5d2afd1 100644
  
  		background: transparent;
  	}
-@@ -443,7 +561,7 @@ class SelectListScreen(BaseScreen[ValueT]):
+@@ -443,7 +718,7 @@ class SelectListScreen(BaseScreen[ValueT]):
  		min-width: 15%;
  		max-height: 1fr;
  
@@ -1090,7 +1577,7 @@ index f8a86e1..5d2afd1 100644
  
  		background: transparent;
  	}
-@@ -453,20 +571,11 @@ class SelectListScreen(BaseScreen[ValueT]):
+@@ -453,20 +728,11 @@ class SelectListScreen(BaseScreen[ValueT]):
  		height: auto;
  		max-height: 1fr;
  
@@ -1114,59 +1601,118 @@ index f8a86e1..5d2afd1 100644
  	}
  	"""
  
-@@ -527,6 +636,8 @@ class SelectListScreen(BaseScreen[ValueT]):
+@@ -527,6 +793,8 @@ class SelectListScreen(BaseScreen[ValueT]):
  
  	@override
  	def compose(self) -> ComposeResult:
-+		yield _BrandHeader()
++		yield _StatusLine()
 +
  		with Vertical(classes='content-container'):
  			if self._header:
  				yield Label(self._header, classes='header-text', id='header_text')
-@@ -670,19 +781,29 @@ class ConfirmationScreen(BaseScreen[ValueT]):
+@@ -555,7 +823,7 @@ class SelectListScreen(BaseScreen[ValueT]):
+ 		if self._filter:
+ 			yield _Input(placeholder='/filter', id='filter-input')
+ 
+-		yield Footer()
++		yield _KeyLine()
+ 
+ 	def on_input_submitted(self, _event: Input.Submitted) -> None:
+ 		if self.query_one(Input).has_focus:
+@@ -649,13 +917,13 @@ class ConfirmationScreen(BaseScreen[ValueT]):
+ 	BINDINGS: ClassVar = [
+ 		Binding('l', 'focus_right', 'Focus right', show=False),
+ 		Binding('h', 'focus_left', 'Focus left', show=False),
+-		Binding('right', 'focus_right', 'Focus right', show=True),
+-		Binding('left', 'focus_left', 'Focus left', show=True),
++		Binding('right', 'focus_right', 'Focus right', show=False),
++		Binding('left', 'focus_left', 'Focus left', show=False),
+ 	]
+ 
+ 	CSS = """
+ 	ConfirmationScreen {
+-		align: center top;
++		align: left top;
+ 	}
+ 
+ 	.content-container {
+@@ -668,21 +936,32 @@ class ConfirmationScreen(BaseScreen[ValueT]):
+ 	}
+ 
  	.buttons-container {
- 		align: center top;
- 		height: 3;
-+		padding-top: 1;
+-		align: center top;
+-		height: 3;
++		align: left top;
++		height: 2;
++		padding: 0 0 1 1;
  		background: transparent;
  	}
  
  	Button {
 -		width: 4;
 -		height: 3;
--		background: transparent;
 +		width: auto;
-+		min-width: 8;
++		min-width: 6;
 +		height: 1;
- 		margin: 0 1;
++		margin: 0 1 0 0;
 +		padding: 0 2;
 +		border: none;
-+		background: $panel;
-+		color: $arche-text;
+ 		background: transparent;
+-		margin: 0 1;
++		color: $arche-dim;
++		text-style: none;
+ 	}
+ 
+-	Button.-active {
+-		background: blue;
+-		color: white;
++	Button:focus, Button:hover {
++		background: transparent;
 +		text-style: none;
 +	}
 +
-+	Button:focus {
-+		text-style: none;
- 	}
- 
- 	Button.-active {
--		background: blue;
--		color: white;
-+		background: $primary;
-+		color: $arche-on-accent;
++	Button.-active, Button.-active:focus {
++		background: $arche-row;
++		color: $arche-strong;
  		border: none;
  		text-style: none;
  	}
-@@ -709,6 +830,7 @@ class ConfirmationScreen(BaseScreen[ValueT]):
+@@ -709,6 +988,7 @@ class ConfirmationScreen(BaseScreen[ValueT]):
  
  	@override
  	def compose(self) -> ComposeResult:
-+		yield _BrandHeader()
++		yield _StatusLine()
  		yield Label(self._header, classes='header-text', id='header_text')
  
  		if self._preview_location is None:
-@@ -805,28 +927,31 @@ class InputScreen(BaseScreen[str]):
+@@ -727,7 +1007,7 @@ class ConfirmationScreen(BaseScreen[ValueT]):
+ 					yield Label(self._preview_header, classes='preview-header', id='preview_header')
+ 				yield ScrollableContainer(Label('', id='preview_content', markup=False))
+ 
+-		yield Footer()
++		yield _KeyLine({'enter': 'select', 'h/l': 'move'})
+ 
+ 	def on_mount(self) -> None:
+ 		_translate_bindings(self._merged_bindings, self._bindings)
+@@ -794,39 +1074,46 @@ class InputInfo:
+ class InputScreen(BaseScreen[str]):
+ 	CSS = """
+ 	InputScreen {
+-		align: center middle;
++		align: left top;
+ 	}
+ 
+ 	.container-wrapper {
+-		align: center top;
++		align: left top;
+ 		width: 100%;
+ 		height: 1fr;
++		padding: 0 2;
++	}
++
++	.input-content Input {
++		padding: 0;
+ 	}
  
  	.input-content {
  		width: 60;
@@ -1176,13 +1722,14 @@ index f8a86e1..5d2afd1 100644
  
  	.input-failure {
 -		color: red;
+-		text-align: center;
 +		color: $error;
- 		text-align: center;
 +		width: 100%;
++		padding-top: 1;
  	}
  
  	#input-info {
- 		text-align: center;
+-		text-align: center;
 +		width: 100%;
  	}
  
@@ -1202,15 +1749,24 @@ index f8a86e1..5d2afd1 100644
  	}
  	"""
  
-@@ -857,6 +982,7 @@ class InputScreen(BaseScreen[str]):
+@@ -857,6 +1144,7 @@ class InputScreen(BaseScreen[str]):
  
  	@override
  	def compose(self) -> ComposeResult:
-+		yield _BrandHeader()
++		yield _StatusLine()
  		yield Label(self._header, classes='header-text', id='header_text')
  
  		with Center(classes='container-wrapper'):
-@@ -915,8 +1041,8 @@ class InputScreen(BaseScreen[str]):
+@@ -872,7 +1160,7 @@ class InputScreen(BaseScreen[str]):
+ 				yield Label('', classes='input-failure', id='input-failure')
+ 				yield Label('', id='input-info')
+ 
+-		yield Footer()
++		yield _KeyLine({'enter': 'confirm'})
+ 
+ 	def on_mount(self) -> None:
+ 		_translate_bindings(self._merged_bindings, self._bindings)
+@@ -915,8 +1203,8 @@ class InputScreen(BaseScreen[str]):
  
  class _DataTable(DataTable[ValueT]):
  	BINDINGS: ClassVar = [
@@ -1221,15 +1777,70 @@ index f8a86e1..5d2afd1 100644
  		Binding('j', 'cursor_down', 'Down', show=False),
  		Binding('k', 'cursor_up', 'Up', show=False),
  		Binding('space', 'select', 'Toggle', show=True),
-@@ -936,7 +1062,6 @@ class TableSelectionScreen(BaseScreen[ValueT]):
+@@ -927,6 +1215,23 @@ class _DataTable(DataTable[ValueT]):
+ 	def on_mount(self) -> None:
+ 		_translate_bindings(self._merged_bindings, self._bindings)
+ 
++	@override
++	def render_line(self, y: int) -> Strip:
++		# Shift every line right by two cells, taken from the last cell's
++		# padding, and mark the cursor row with the accent edge.
++		strip = super().render_line(y)
++		active = False
++		header = self.header_height if self.show_header else 0
++		if self.cursor_type == 'row' and self.row_count and y >= header:
++			try:
++				row_key, _offset = self._get_offsets(y + self.scroll_offset.y)
++				active = self._row_locations.get(row_key) == self.cursor_row
++			except (IndexError, KeyError, LookupError):
++				active = False
++		ground = Style(bgcolor=_edge_style(strip).bgcolor)
++		edge = Segment(EDGE, _edge_style(strip)) if active else Segment(' ', ground)
++		return Strip.join([Strip([edge, Segment(' ', ground)]), strip]).crop(0, strip.cell_length)
++
+ 
+ class TableSelectionScreen(BaseScreen[ValueT]):
+ 	BINDINGS: ClassVar = [
+@@ -935,8 +1240,7 @@ class TableSelectionScreen(BaseScreen[ValueT]):
+ 
  	CSS = """
  	TableSelectionScreen {
- 		align: center top;
+-		align: center top;
 -		background: transparent;
++		align: left top;
  	}
  
  	.content-container {
-@@ -975,11 +1100,6 @@ class TableSelectionScreen(BaseScreen[ValueT]):
+@@ -944,14 +1248,15 @@ class TableSelectionScreen(BaseScreen[ValueT]):
+ 		height: 1fr;
+ 		max-height: 100%;
+ 
+-		margin-top: 2;
+-		margin-bottom: 2;
+-
+ 		background: transparent;
+ 	}
+ 
++	.content-container Center {
++		align-horizontal: left;
++	}
++
+ 	.table-container {
+-		align: center top;
++		align: left top;
+ 		width: 1fr;
+ 		height: 1fr;
+ 
+@@ -959,7 +1264,7 @@ class TableSelectionScreen(BaseScreen[ValueT]):
+ 	}
+ 
+ 	.table-container ScrollableContainer {
+-		align: center top;
++		align: left top;
+ 		height: auto;
+ 
+ 		background: transparent;
+@@ -975,11 +1280,6 @@ class TableSelectionScreen(BaseScreen[ValueT]):
  		background: transparent;
  	}
  
@@ -1241,16 +1852,16 @@ index f8a86e1..5d2afd1 100644
  	LoadingIndicator {
  		height: auto;
  		padding-top: 2;
-@@ -1021,6 +1141,8 @@ class TableSelectionScreen(BaseScreen[ValueT]):
+@@ -1021,6 +1321,8 @@ class TableSelectionScreen(BaseScreen[ValueT]):
  
  	@override
  	def compose(self) -> ComposeResult:
-+		yield _BrandHeader()
++		yield _StatusLine()
 +
  		if self._header:
  			yield Label(self._header, classes='header-text', id='header_text')
  
-@@ -1029,7 +1151,7 @@ class TableSelectionScreen(BaseScreen[ValueT]):
+@@ -1029,7 +1331,7 @@ class TableSelectionScreen(BaseScreen[ValueT]):
  				with Center():
  					yield Label(self._loading_header, classes='header', id='loading_header')
  
@@ -1259,11 +1870,26 @@ index f8a86e1..5d2afd1 100644
  
  			if self._preview_location is None:
  				with Center():
-@@ -1197,43 +1319,77 @@ class _AppInstance(App[ValueT]):
+@@ -1044,7 +1346,7 @@ class TableSelectionScreen(BaseScreen[ValueT]):
+ 						yield Label(self._preview_header, classes='preview-header', id='preview-header')
+ 					yield ScrollableContainer(Label('', id='preview_content', markup=False))
+ 
+-		yield Footer()
++		yield _KeyLine()
+ 
+ 	def on_mount(self) -> None:
+ 		_translate_bindings(self._merged_bindings, self._bindings)
+@@ -1193,102 +1495,273 @@ class _AppInstance(App[ValueT]):
+ 	ENABLE_COMMAND_PALETTE = False
+ 
+ 	BINDINGS: ClassVar = [
+-		Binding('f1', 'trigger_help', 'Show/Hide help', show=True),
++		Binding('f1', 'trigger_help', 'Help', show=False),
++		Binding('question_mark', 'trigger_help', 'Help', show=True),
  		Binding('ctrl+q', 'quit', 'Quit', show=True, priority=True),
  	]
  
-+	TITLE = f'{BRAND_NAME} {BRAND_ROLE}'
++	TITLE = f'{BRAND_NAME} installer'
 +
  	CSS = """
  	Screen {
@@ -1278,7 +1904,7 @@ index f8a86e1..5d2afd1 100644
 -		/* Use high contrast colors */
 -		scrollbar-color: white;
 -		scrollbar-background: black;
-+		scrollbar-color: $arche-muted;
++		scrollbar-color: $arche-dim;
 +		scrollbar-color-hover: $primary;
 +		scrollbar-color-active: $primary;
 +		scrollbar-background: $background;
@@ -1288,8 +1914,8 @@ index f8a86e1..5d2afd1 100644
  	}
  
 -	.app-header {
-+	/* Brand bar: name, role, motto and image date over a rule. */
-+	.brand-header {
++	/* Top line: location and target facts over a thin rule. */
++	.status-line {
  		dock: top;
 -		height: auto;
 +		height: 2;
@@ -1297,65 +1923,56 @@ index f8a86e1..5d2afd1 100644
 -		content-align: center middle;
 -		background: blue;
 -		color: white;
+-		text-style: bold;
 +		padding: 0 2;
-+		background: $surface;
++		background: $background;
 +		border-bottom: solid $arche-line;
 +	}
 +
-+	.brand-header Label {
-+		width: auto;
++	.status-line Label {
 +		height: 1;
-+		background: $surface;
++		background: $background;
 +	}
 +
-+	.brand-name {
-+		color: $arche-strong;
- 		text-style: bold;
++	#status-where {
++		width: 1fr;
++	}
++
++	#status-facts {
++		width: auto;
  	}
  
-+	.brand-role {
-+		color: $primary;
-+		padding-left: 1;
-+	}
-+
-+	.brand-header .brand-motto {
-+		width: 1fr;
-+		color: $arche-muted;
-+		text-align: right;
-+	}
-+
-+	.brand-version {
-+		color: $arche-muted;
-+		padding-left: 3;
-+	}
-+
  	.header-text {
- 		text-align: center;
+-		text-align: center;
++		text-align: left;
  		width: 100%;
  		height: auto;
  
 -		padding-top: 2;
 -		padding-bottom: 2;
-+		padding: 1 2;
++		padding: 1 2 1 2;
  
 +		color: $arche-strong;
  		background: transparent;
  	}
  
  	.preview-header {
- 		text-align: center;
+-		text-align: center;
 -		color: white;
-+		color: $primary;
- 		text-style: bold;
+-		text-style: bold;
++		text-align: left;
++		color: $arche-dim;
  		width: 100%;
  
-@@ -1242,53 +1398,183 @@ class _AppInstance(App[ValueT]):
+-		padding-bottom: 1;
++		padding: 0 2 1 2;
+ 
  		background: transparent;
  	}
  
 +	#preview_content {
 +		color: $arche-text;
-+		padding: 0 1;
++		padding: 0 2;
 +	}
 +
 +	.wrap-preview {
@@ -1367,6 +1984,8 @@ index f8a86e1..5d2afd1 100644
  		border: none;
  	}
  
+-	Input {
+-		border: solid gray 50%;
 +	Rule {
 +		color: $arche-line;
 +	}
@@ -1379,7 +1998,7 @@ index f8a86e1..5d2afd1 100644
 +		margin: 0 1;
 +	}
 +
-+	/* Lists: plain rows, the focused one on the accent bar as in the desktop. */
++	/* Lists: plain rows; the active one on a slightly lighter ground with an accent edge. */
 +	OptionList, SelectionList {
 +		background: transparent;
 +		color: $arche-text;
@@ -1390,22 +2009,26 @@ index f8a86e1..5d2afd1 100644
 +	}
 +
 +	OptionList > .option-list--option {
-+		padding: 0 1;
++		padding: 0 2 0 2;
++	}
++
++	SelectionList > .option-list--option {
++		padding: 0 3 0 0;
 +	}
 +
 +	OptionList > .option-list--option-highlighted,
 +	OptionList:focus > .option-list--option-highlighted {
-+		background: $primary;
-+		color: $arche-on-accent;
++		background: $arche-row;
++		color: $arche-strong;
 +		text-style: none;
 +	}
 +
 +	OptionList > .option-list--option-hover {
-+		background: $panel;
++		background: $arche-row;
 +	}
 +
 +	OptionList > .option-list--option-disabled {
-+		color: $arche-muted;
++		color: $arche-dim;
 +	}
 +
 +	OptionList > .option-list--separator {
@@ -1414,16 +2037,24 @@ index f8a86e1..5d2afd1 100644
 +
 +	SelectionList > .selection-list--button,
 +	SelectionList > .selection-list--button-highlighted {
-+		color: $arche-muted;
++		color: $arche-dim;
 +		background: transparent;
 +		text-style: none;
++	}
++
++	SelectionList > .selection-list--button-highlighted {
++		background: $arche-row;
 +	}
 +
 +	SelectionList > .selection-list--button-selected,
 +	SelectionList > .selection-list--button-selected-highlighted {
 +		color: $arche-strong;
 +		background: transparent;
-+		text-style: bold;
++		text-style: none;
++	}
++
++	SelectionList > .selection-list--button-selected-highlighted {
++		background: $arche-row;
 +	}
 +
 +	DataTable {
@@ -1432,55 +2063,64 @@ index f8a86e1..5d2afd1 100644
 +
 +	DataTable > .datatable--header {
 +		background: transparent;
-+		color: $arche-muted;
++		color: $arche-dim;
 +		text-style: none;
 +	}
 +
 +	DataTable > .datatable--cursor,
 +	DataTable:focus > .datatable--cursor {
-+		background: $primary;
-+		color: $arche-on-accent;
++		background: $arche-row;
++		color: $arche-strong;
 +		text-style: none;
 +	}
 +
 +	DataTable > .datatable--hover {
-+		background: $panel;
++		background: $arche-row;
 +	}
 +
 +	DataTable > .datatable--header-hover {
-+		background: transparent;
-+	}
-+
-+	DataTable:focus {
-+		background-tint: transparent;
-+	}
-+
- 	Input {
--		border: solid gray 50%;
-+		border: solid $arche-line;
  		background: transparent;
- 		height: 3;
+-		height: 3;
 -		color: white;
-+		padding: 0 1;
-+		color: $arche-strong;
  	}
  
 -	Input .input--cursor {
 -		color: white;
-+	Input:focus {
-+		border: solid $primary;
++	DataTable:focus {
 +		background-tint: transparent;
++	}
++
++	/* Text fields: an underline that takes the accent while typing. */
++	Input {
++		border: none;
++		border-bottom: solid $arche-line;
++		background: transparent;
++		height: 2;
++		padding: 0 1;
++		color: $arche-strong;
  	}
  
--	Input:focus {
+ 	Input:focus {
 -		border: solid blue;
++		border: none;
++		border-bottom: solid $primary;
++		background-tint: transparent;
++	}
++
++	#filter-input, #filter-input:focus {
++		border: none;
++		height: 1;
++		margin: 0 2;
++		padding: 0 2;
++	}
++
 +	Input > .input--placeholder {
-+		color: $arche-muted;
++		color: $arche-dim;
 +	}
 +
 +	Input > .input--selection {
-+		background: $primary;
-+		color: $arche-on-accent;
++		background: $arche-row;
++		color: $arche-strong;
 +	}
 +
 +	LoadingIndicator {
@@ -1488,57 +2128,56 @@ index f8a86e1..5d2afd1 100644
 +		background: transparent;
  	}
  
++	/* Bottom line: the keys that work here, under a thin rule. */
  	Footer {
  		dock: bottom;
++		layout: horizontal;
  		width: 100%;
 -		background: transparent;
 -		color: white;
- 		height: 1;
-+		padding-left: 2;
-+		background: $surface;
-+		color: $arche-muted;
++		height: 2;
++		padding: 0 2;
++		background: $background;
++		border-top: solid $arche-line;
 +		scrollbar-size: 0 0;
++	}
++
++	.key-line {
++		width: 1fr;
+ 		height: 1;
++		background: $background;
  	}
  
 -	.footer-key--key {
 -		background: black;
 -		color: white;
-+	FooterKey {
-+		margin: 0;
-+		background: $surface;
++	HelpPanel {
++		background: $background;
++		border-left: solid $arche-line;
  	}
  
 -	.footer-key--description {
 -		background: black;
 -		color: white;
 -		padding-right: 2;
-+	FooterKey .footer-key--key {
-+		background: $surface;
-+		color: $primary;
-+		text-style: bold;
-+		padding: 0 1 0 0;
++	HelpPanel #keys-help, HelpPanel #widget-help {
++		background: $background;
  	}
  
 -	FooterKey.-command-palette {
 -		background: black;
 -		border-left: vkey white 20%;
-+	FooterKey .footer-key--description {
-+		background: $surface;
++	HelpPanel BindingsTable > .bindings-table--key {
++		color: $arche-strong;
++		text-style: none;
++	}
++
++	HelpPanel BindingsTable > .bindings-table--description {
 +		color: $arche-muted;
-+		padding: 0 2 0 0;
  	}
  
-+	FooterKey:hover {
-+		background: $panel;
-+	}
-+
-+	HelpPanel {
-+		background: $surface;
-+		border-left: solid $arche-line;
-+	}
-+
 +	Toast {
-+		background: $panel;
++		background: $background;
 +		color: $arche-text;
 +		border-left: solid $primary;
 +	}
@@ -1551,7 +2190,7 @@ index f8a86e1..5d2afd1 100644
  		self._main = main
  
  	@override
-@@ -1298,6 +1584,13 @@ class _AppInstance(App[ValueT]):
+@@ -1298,6 +1771,13 @@ class _AppInstance(App[ValueT]):
  		translation_handler.restore_console_font()
  		await super()._on_exit_app()
  

@@ -47,35 +47,35 @@ ALWAYS_INSTALLED = [
     'android-tools', 'android-udev', 'libmtp',
 ]
 TOOLS = {
-    'arche-base': 'Full system profile: Zen and LTS kernels and headers, base-devel, firmware and XFS tuning',
-    'arche-tui-stack': 'Full terminal desktop: Sway, Foot, tmux, Neovim, language servers and CLI tools',
-    'arche-agentic-core': 'Developer runtimes: Python, Go, uv, Bun, cargo-binstall, ast-grep and tree-sitter CLI',
-    'arche-agent-desktop': 'Detachable graphical desktops for local computer-use agents',
-    'arche-cuda': 'NVIDIA bundle: full base profile, open DKMS driver, CUDA and cuDNN (large Arch downloads)',
-    'tmux': 'Terminal multiplexer', 'neovim': 'LazyVim editor with the archevim colorscheme (first launch downloads plugins)',
+    'arche-base': 'Zen and LTS kernels, base-devel, firmware',
+    'arche-tui-stack': 'Sway, Foot, tmux, Neovim, CLI tools',
+    'arche-agentic-core': 'Python, Go, uv, Bun, ast-grep',
+    'arche-agent-desktop': 'Desktops for computer-use agents',
+    'arche-cuda': 'NVIDIA open driver, CUDA, cuDNN',
+    'tmux': 'Terminal multiplexer', 'neovim': 'LazyVim, archevim colours',
     'foot': 'Wayland terminal',
     'bat': 'File viewer with syntax highlighting', 'eza': 'Directory listings',
     'ripgrep': 'Search file contents', 'fd': 'Find files', 'fzf': 'Fuzzy finder',
     'zoxide': 'Directory jumping', 'direnv': 'Per-project environments',
     'git': 'Version control', 'git-delta': 'Readable terminal diffs',
     'lazygit': 'Interactive Git client', 'github-cli': 'GitHub CLI (gh)',
-    'arche-waybar-github': 'GitHub PR and issue notifications for Waybar (includes gh)',
-    'yazi': 'Terminal file manager with removable drive controls', 'btop': 'Interactive system monitor',
-    'firefox': 'Mozilla Firefox (Arch package)',
-    'google-chrome': 'Google Chrome Stable (Google binary via Flathub)',
-    'spotify': 'Spotify desktop app (Flathub)',
-    'spotify-player': 'Terminal Spotify client (Premium required)',
+    'arche-waybar-github': 'GitHub notifications in Waybar',
+    'yazi': 'Terminal file manager', 'btop': 'Interactive system monitor',
+    'firefox': 'Web browser',
+    'google-chrome': 'Web browser, Flathub',
+    'spotify': 'Music, Flathub',
+    'spotify-player': 'Spotify in the terminal',
     'jq': 'JSON queries', 'yq': 'YAML queries',
     'wl-clipboard': 'Wayland clipboard', 'xclip': 'X11 clipboard',
-    'paru': 'Arch User Repository helper',
-    'worktrunk': 'Agent workflows: isolate tasks in Git worktrees (wt)',
-    'herdr': 'Agent workflows: manage parallel sessions in a terminal',
-    'lazyagents': 'Agent workflows: browse sessions, manage skills and check usage',
-    'difftastic': 'Agent workflows: review syntax-aware diffs (difft)',
-    'playwright': 'Agent workflows: run browser tests (browser setup is separate)',
-    'openspec': 'Agent workflows: keep specs and acceptance criteria in the project',
-    'beads': 'Agent workflows: track tasks and their dependencies (bd)',
-    'ccusage': 'Agent workflows: report token usage from local session logs',
+    'paru': 'AUR helper',
+    'worktrunk': 'Agents: Git worktrees',
+    'herdr': 'Agents: parallel sessions',
+    'lazyagents': 'Agents: sessions and skills',
+    'difftastic': 'Agents: syntax-aware diffs',
+    'playwright': 'Agents: browser tests',
+    'openspec': 'Agents: project specs',
+    'beads': 'Agents: task tracker',
+    'ccusage': 'Agents: token usage',
     'base-devel': 'Arch package building tools', 'python': 'Python runtime',
     'go': 'Go toolchain',
     'uv': 'Python project manager', 'bun': 'JavaScript runtime',
@@ -107,8 +107,7 @@ def installation_review(config):
     disk = config.disk_config
     lines = []
     if disk.config_type == DiskLayoutType.Pre_mount:
-        lines.append(f'Install into the existing mount at {disk.mountpoint}.')
-        lines.append('The existing storage layout determines encryption.')
+        lines.append(f'Mount: {disk.mountpoint}')
     else:
         actions = {'create': 'Create', 'modify': 'Reformat', 'delete': 'Delete', 'existing': 'Keep'}
         for device in disk.device_modifications:
@@ -130,16 +129,15 @@ def installation_review(config):
             for volume in [*encryption.partitions, *encryption.lvm_volumes]:
                 lines.append(f'  Encrypt {volume.mountpoint or volume.dev_path or volume.obj_id}')
         else:
-            lines.append('Installer disk encryption is off.')
+            lines.append('Encryption: off')
 
     lines.extend(['', f'New accounts use {SHELL_NAMES[chosen_shell(config)]}.',
                   boot_summary(config),
-                  *(['Snapshots: Snapper takes hourly snapshots and one before and after every package update'
-                     + ('; GRUB lists them under the snapshots submenu.' if uses_grub(config) else '.')]
+                  *(['Snapshots: Snapper, hourly and around package updates' + (', GRUB submenu' if uses_grub(config) else '')]
                     if snapper_snapshots(config) else []),
                   'Kernels: ' + ', '.join(config.kernels),
                   'Always installed: ' + ', '.join(ALWAYS_INSTALLED),
-                  'Arche tools: ' + (', '.join(config.arche_tools) or 'none')])
+                  'Software: ' + (', '.join(config.arche_tools) or 'none')])
     lines.append(f'Hostname: {config.hostname}   Time zone: {config.timezone}')
     for settings in (config.auth_config, config.network_config, config.bootloader_config, config.profile_config,
                      config.locale_config, config.swap, config.app_config):
@@ -150,8 +148,7 @@ def installation_review(config):
     if config.services:
         lines.append('Enable services: ' + ', '.join(config.services))
     if config.custom_commands:
-        lines.append(f'Run {len(config.custom_commands)} custom post-install commands from the supplied configuration.')
-    lines.append('Packages download from signed Arche and Arch repositories. Selected Flatpaks download from Flathub.')
+        lines.append(f'Custom commands: {len(config.custom_commands)}')
     return '\n'.join(lines)
 
 
@@ -238,10 +235,11 @@ def profile_error(profile_config):
 
 
 async def select_tools(preset):
-    group = MenuItemGroup([MenuItem(f'{name}  {description}', value=name)
+    width = max(map(len, TOOLS))
+    group = MenuItemGroup([MenuItem(f'{name:<{width}}  {description}', value=name)
                            for name, description in TOOLS.items()], sort_items=False)
     group.set_selected_by_value(preset)
-    result = await Selection(group, header='Space toggles a tool.',
+    result = await Selection(group, header='Software',
                              multi=True, enable_filter=True, allow_skip=True, allow_reset=True).show()
     if result.type_ == ResultType.Reset:
         return []
@@ -368,32 +366,35 @@ def prepare_channel():
     subprocess.run(['arche-enable-rolling'], check=True)
 
 
-def _console_heading(width):
-    """Name, role and motto over a rule, as in the installer menus. Plain text off a terminal."""
-    name, role, motto = 'archelinux', 'installer', 'minimal, transparent, yours.'
-    gap = width - 1 - len(name) - 1 - len(role) - len(motto)
-    if gap < 2:
-        motto, gap = '', 0
-    if not sys.stdout.isatty():
-        return [f'{name} {role}' + ' ' * gap + motto, '-' * (width - 1)]
-    # 16-colour codes the Linux console shows exactly: bright white, light grey, dark grey.
-    heading = f'\033[1;97m{name}\033[0m \033[37m{role}\033[0m' + ' ' * gap + f'\033[37m{motto}\033[0m'
-    return [heading, '\033[90m' + '\u2500' * (width - 1) + '\033[0m']
+def _styled(code, text):
+    """Text in one of the 16 colours the Linux console shows exactly, plain off a terminal."""
+    return f'\033[{code}m{text}\033[0m' if sys.stdout.isatty() else text
 
 
 def install_banner(log_path):
-    """Open the console phase of the installation with the installer heading."""
+    """Open the console phase of the installation with the installer's top line."""
     width = min(shutil.get_terminal_size((80, 25)).columns, 160)
     if sys.stdout.isatty():
         print('\033[2J\033[H', end='')
-    print('\n'.join([*_console_heading(width), '',
-                     'Installing archelinux. Keep the computer on; the menu returns when it finishes.',
-                     f'Full log: {log_path}', '']), flush=True)
+    rule = '\u2500' if sys.stdout.isatty() else '-'
+    print('\n'.join([_styled('97', 'archelinux') + _styled('90', '  /  ') + _styled('37', 'install'),
+                     _styled('90', rule * (width - 1)),
+                     _styled('90', 'log ') + _styled('37', str(log_path))]), flush=True)
+
+
+def stage(verb, detail=''):
+    """One line for what the installation is doing now, like a build tool."""
+    print('\n' + _styled('1;97', f'{verb:<12}') + ('  ' + _styled('37', detail) if detail else ''), flush=True)
+
+
+def install_result(elapsed):
+    minutes, seconds = divmod(int(elapsed), 60)
+    stage('Installed', f'in {minutes}m {seconds:02d}s')
 
 
 def finish_message(target):
-    """The last words when the installer exits after a successful installation."""
-    print(f'\nInstallation complete. Run reboot to start archelinux, or arch-chroot {target} to change the new system first.')
+    """The next command, once the installer exits after a successful installation."""
+    print(_styled('1;97', f'{"Next":<12}') + '  ' + _styled('37', 'reboot'))
 
 
 def configure_browser(target, browser):

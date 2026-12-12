@@ -4,7 +4,7 @@
 
 ## Before you download
 
-The recommended system is a keyboard-driven Sway desktop with Zsh, Oh My Zsh, Neovim and tmux. The USB boots to a console and needs internet access to install. Arche uses XFS for root. You can enable LUKS and choose your software. If you depend on booting filesystem snapshots, factor that into your choice: Arche provides individual cached-package rollback.
+The recommended system is a keyboard-driven Sway desktop with Zsh, Oh My Zsh, Neovim and tmux. The USB boots to a console and needs internet access to install. The root filesystem is XFS by default, or Btrfs with snapshots or ext4 if you prefer. You can enable LUKS and choose your software. If you depend on booting filesystem snapshots, choose Btrfs: XFS and ext4 installs have individual cached-package rollback only.
 
 ## Install
 

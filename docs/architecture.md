@@ -1,10 +1,10 @@
 # Architecture and maintenance
 
-An Arch-based system for Neovim, tmux, and local agent workflows. The default desktop, SwayX, is Sway (SwayFX) with the Arche configuration: tuigreet on TTY1 logs in to a titlebar-free Litho Dark desktop with a one-pixel focus outline and a subtle Arche logo over dark violet gradients. TTY2–6 remain console recovery sessions. The new installer provisions Zsh with Oh My Zsh. Local model services are opt-in.
+An Arch-based system for Neovim, tmux, and local agent workflows. The default desktop, Sway, is SwayFX with the archelinux configuration: tuigreet on TTY1 logs in to a titlebar-free Litho Dark desktop with a one-pixel focus outline and a subtle archelinux logo over dark violet gradients. TTY2–6 remain console recovery sessions. The new installer provisions Zsh with Oh My Zsh. Local model services are opt-in.
 
 ## Guided installer in new builds
 
-The live console starts a downstream adaptation of Arch's [archinstall 4.5 source](https://github.com/archlinux/archinstall/tree/78982a624824aa415f59bf88c515676a589e3c55). During the build, `scripts/prepare-installer.sh` copies the official Python runtime and translations into the ISO and applies the patch in `installer/`. Upstream handles partitioning, encryption, bootloader setup and credentials. The Arche menu adds software choices, which are included in the saved configuration and final review. The **Profile** menu is upstream's: every desktop archinstall offers installs exactly as stock archinstall would, with its own packages, greeter and configuration. SwayX is one more desktop profile in that list (`default_profiles/desktops/swayx.py`, added by the patch), first and preselected. It is the only desktop Arche configures. Guided layouts default to XFS, including when encrypted; Btrfs (with Snapper, `snap-pac` and `grub-btrfs` snapshots in the boot menu) and ext4 are the alternatives. New accounts use the packaged `arche-zsh` environment unless the **Shell** menu selects plain Zsh, Bash or Fish. Its pinned Oh My Zsh sources and license are packaged locally, and updates go through pacman. The ISO carries the Arche repository and obtains selected Arch packages over the network.
+The live console starts a downstream adaptation of Arch's [archinstall 4.5 source](https://github.com/archlinux/archinstall/tree/78982a624824aa415f59bf88c515676a589e3c55). During the build, `scripts/prepare-installer.sh` copies the official Python runtime and translations into the ISO and applies the patch in `installer/`. Upstream handles partitioning, encryption, bootloader setup and credentials. The Arche menu adds software choices, which are included in the saved configuration and final review. The **Profile** menu is upstream's: every desktop archinstall offers installs exactly as stock archinstall would, with its own packages, greeter and configuration. Sway is archelinux's own desktop profile in that list (`default_profiles/desktops/swayx.py`, added by the patch), first and preselected. It replaces archinstall's stock Sway profile, which the installer does not offer, and is the only desktop archelinux configures. Guided layouts default to XFS, including when encrypted; Btrfs (with Snapper, `snap-pac` and `grub-btrfs` snapshots in the boot menu) and ext4 are the alternatives. New accounts use the packaged `arche-zsh` environment unless the **Shell** menu selects plain Zsh, Bash or Fish. Its pinned Oh My Zsh sources and license are packaged locally, and updates go through pacman. The ISO carries the Arche repository and obtains selected Arch packages over the network.
 
 The guided path installs `arche-workspace-defaults` for user configuration and `arche-maintenance` for package recovery. Neither requires a desktop or pins a kernel. The complete compatibility packages remain available. Selecting local inference also installs the optional service definitions. Selecting NVIDIA DKMS installs headers for the selected kernels.
 
@@ -15,7 +15,7 @@ The fixed XFS layout, mount tuning and unattended QEMU path described below refe
 - **Storage:** XFS with reflink and CRC enabled, 512-byte inodes, 16 allocation groups. Root mounts with `rw,noatime,nodiratime,logbufs=8,logbsize=256k,allocsize=64M` and fstab dump/fsck fields `0 0`.
 - **Kernels:** Arch's `linux-zen` and matching headers, plus `linux-lts` and headers. Zen is the permitted performance-kernel fallback; no CachyOS repository is required. LTS provides a recovery boot choice, not a security-hardening guarantee.
 - **Boot:** a themed GRUB menu on UEFI and BIOS (package `arche-boot-theme`, copied to `/boot/grub/themes/arche` so it loads even when the root filesystem is encrypted). Zen is the first entry, LTS is under **Advanced options**, and the menu waits three seconds. The `arche` Plymouth splash covers kernel messages and asks for the LUKS passphrase. `loglevel=3 rd.udev.log_level=3` keeps the remaining boot output quiet. systemd-boot, Limine, UKIs and the stock Plymouth themes remain choices under **Bootloader** in the installer. The live USB boots LTS.
-- **Login:** SwayX enables `greetd` with tuigreet on a pitch-black console (package `arche-greeter`; greetd configuration in `/etc/greetd/arche.toml`, look and keys in `/etc/greetd/tuigreet.toml`; preview edits with `tuigreet --mock --config /etc/greetd/tuigreet.toml`). It starts `arche-session`, which runs Sway with the NVIDIA fallback below. Press F2 to choose another installed session and F12 for power options. Other profiles use their own greeter, and SwayX next to another desktop uses that desktop's greeter. Console-only installs keep the TTY login.
+- **Login:** Sway enables `greetd` with tuigreet on a pitch-black console (package `arche-greeter`; greetd configuration in `/etc/greetd/arche.toml`, look and keys in `/etc/greetd/tuigreet.toml`; preview edits with `tuigreet --mock --config /etc/greetd/tuigreet.toml`). It starts `arche-session`, which runs Sway with the NVIDIA fallback below. Press F2 to choose another installed session and F12 for power options; the session list has one Sway entry, because the `swayfx` package leaves out the stock `sway.desktop`. Other profiles use their own greeter, and Sway next to another desktop uses that desktop's greeter. Console-only installs keep the TTY login.
 - **Memory:** RAM-sized zstd ZRAM at priority 100; the requested VM, dirty-page and inotify tuning lives in `airootfs/etc/sysctl.d/99-arche-perf.conf`.
 - **Recovery:** weekly `paccache.timer` and a transaction hook retain three cached versions. `arche-rollback PACKAGE` selects the newest cached version older than the installed version using pacman's metadata and version ordering. It rejects prefix matches and missing history. This is package recovery, not a filesystem backup; related libraries may need coordinated downgrades. Only versions actually downloaded remain available.
 
@@ -97,7 +97,7 @@ nvim example.lua                   # :checkhealth vim.lsp, :InspectTree
 
 The release job boots the sealed ISO under UEFI, installs to a fresh XFS disk,
 removes the ISO, and boots the installed system. The guest checks the hostname,
-the user’s Zsh configuration, the running SwayX compositor and Waybar. With
+the user’s Zsh configuration, the running Sway compositor and Waybar. With
 `ARCHE_TEST_DESKTOP` set to a profile name, such as `GNOME`, the run installs that
 profile and checks that its greeter starts. Build
 logs, the installer screenshot and the installed desktop screenshot are available
@@ -106,7 +106,7 @@ in the GitHub Actions run. For the older dual-kernel acceptance run, see
 
 ## Sway / Litho Dark
 
-SwayX adapts [okubax/dotfiles](https://github.com/okubax/dotfiles)'s
+archelinux's Sway adapts [okubax/dotfiles](https://github.com/okubax/dotfiles)'s
 Litho Dark palette and inset Waybar panel with a centered clock. Provenance and the upstream
 license are installed in `/usr/share/doc/arche-tui-stack/`. Tiled and floating windows have a one-pixel outline. The SwayFX compositor adds backdrop blur and gives Waybar and windows a nine-pixel corner radius. The workspace highlight sits eight pixels inside the panel and has a three-pixel radius. Applications that draw their own
 internal chrome remain responsible for that chrome.
@@ -127,10 +127,10 @@ Bash-owned `/etc/skel` files.
 
 ### Defaults you can override
 
-Arche settings are defaults, not requirements, and only SwayX accounts get
+archelinux settings are defaults, not requirements, and only Sway accounts get
 them: the installer copies the Sway, Waybar, Foot, Fuzzel and Mako files and the
-TTY login hooks into `/etc/skel` only when SwayX is selected. Other profiles get
-the terminal, editor and shell templates only. The SwayX Sway configuration lives
+TTY login hooks into `/etc/skel` only when Sway is selected. Other profiles get
+the terminal, editor and shell templates only. The archelinux Sway configuration lives
 in `/usr/share/arche/sway/config` and package updates keep it current.
 `~/.config/sway/config` is a stub with `include /usr/share/arche/sway/config`.
 Anything after that line overrides the default: a setting, a bind for the same

@@ -1,4 +1,4 @@
-"""SwayX layered defaults, arche-defaults and arche-session."""
+"""Sway layered defaults, arche-defaults and arche-session."""
 import os
 from pathlib import Path
 import subprocess
@@ -15,12 +15,12 @@ code = [entry for entry in (skel / '.config/sway/config').read_text().splitlines
         if entry.strip() and not entry.lstrip().startswith('#')]
 assert code == ['include /usr/share/arche/sway/config'], code
 assert (share / 'sway/config').is_file()
-# Only SwayX is configured by Arche; other desktops keep their stock files.
+# Only Sway is configured by archelinux; other desktops keep their stock files.
 for stock in ('niri', 'hypr'):
     assert not (share / stock).exists() and not (skel / '.config' / stock).exists(), stock
 assert not (share / 'waybar').exists()
 assert not (root / 'pkgs/arche-tui-stack/files/usr/lib/arche/arche-waybar').exists()
-# Dark mode is a SwayX preference: arche-swayfx ships it, the workspace package does not.
+# Dark mode is a Sway preference: arche-swayfx ships it, the workspace package does not.
 override = '90_arche-dark.gschema.override'
 assert override in (root / 'pkgs/arche-swayfx/PKGBUILD').read_text()
 assert override not in (root / 'pkgs/arche-tui-stack/PKGBUILD').read_text()
@@ -53,7 +53,7 @@ with tempfile.TemporaryDirectory() as directory:
         defaults('reset', other, check=False)
     defaults('reset', check=False)
 
-    # arche-session always starts Sway for the SwayX login.
+    # arche-session always starts Sway for the archelinux Sway login.
     bin_dir = home / 'bin'
     bin_dir.mkdir()
     stub = bin_dir / 'sway'
@@ -62,4 +62,4 @@ with tempfile.TemporaryDirectory() as directory:
     env = dict(os.environ, HOME=str(home), PATH=f'{bin_dir}:/usr/bin:/bin')
     result = subprocess.run(['sh', str(session_tool)], env=env, text=True, capture_output=True)
     assert result.returncode == 0 and result.stdout.strip().startswith('sway:sway:wayland:'), result
-print('SwayX defaults, arche-defaults and arche-session checks passed')
+print('Sway defaults, arche-defaults and arche-session checks passed')

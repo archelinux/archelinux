@@ -54,7 +54,7 @@ else:
 Path('/run/arche-qa.json').write_text(json.dumps(config))
 PY
 swayx=true
-[[ ! -r $share/desktop || $(< "$share/desktop") == SwayX ]] || swayx=false
+[[ ! -r $share/desktop || $(< "$share/desktop") == Sway ]] || swayx=false
 /root/arche-install --silent --config /run/arche-qa.json --skip-ntp --skip-wkd --skip-wifi-check --skip-version-check
 sed -i '/^\[arche-local\]$/,/^$/d' /mnt/etc/pacman.conf  # Test-only repository stays on the live medium.
 if [[ ! -d $share/candidate ]]; then
@@ -90,7 +90,7 @@ if [[ ! -d $share/candidate ]]; then
     arch-chroot /mnt pacman -Q arche-greeter greetd-tuigreet wiremix bluez
     systemctl --root=/mnt is-enabled greetd.service bluetooth.service
   else
-    # A stock profile gets its own greeter and none of the SwayX session.
+    # A stock profile gets its own greeter and none of the archelinux Sway session.
     if arch-chroot /mnt pacman -Q arche-greeter; then exit 1; fi
     if arch-chroot /mnt pacman -Q arche-swayfx; then exit 1; fi
     test ! -e /mnt/home/tester/.config/sway
@@ -127,7 +127,7 @@ trap 'journalctl -b -u getty@tty1.service -u display-manager.service -n 80 --no-
 [[ $(uname -n) == archelinux ]]
 XDG_RUNTIME_DIR=/run/user/$(id -u tester)
 export XDG_RUNTIME_DIR
-# SwayX logs in through greetd (or, on the 2.0 baseline, the TTY); stock profiles stop at their greeter.
+# Sway logs in through greetd (or, on the 2.0 baseline, the TTY); stock profiles stop at their greeter.
 swayx=false
 if [[ -f /etc/greetd/arche.toml || ! -L /etc/systemd/system/display-manager.service ]]; then swayx=true; fi
 if [[ $swayx == true ]]; then

@@ -28,7 +28,7 @@ if cache_server := os.environ.get('ARCHE_TEST_CACHE_SERVER'):
     (share / 'cache-server').write_text(cache_server + '\n')
 desktop = os.environ.get('ARCHE_TEST_DESKTOP')
 if desktop:
-    # Install another desktop profile, such as GNOME or Sway; it is checked up to its greeter.
+    # Install another desktop profile, such as GNOME or niri; it is checked up to its greeter.
     (share / 'desktop').write_text(desktop + '\n')
 if candidate:
     shutil.copytree(candidate, share / 'candidate')
@@ -63,7 +63,7 @@ try:
     for frame in range(24):
         vm.command('screendump', {'filename': str(work / f'boot-{frame:02d}.png'), 'format': 'png'})
         time.sleep(0.75)
-    wait_for(lambda: 'ARCHE_DESKTOP_READY' in log.read_text(errors='replace'), 180, f'installed {desktop or "SwayX"} desktop')
+    wait_for(lambda: 'ARCHE_DESKTOP_READY' in log.read_text(errors='replace'), 180, f'installed {desktop or "Sway"} desktop')
     vm.command('screendump', {'filename': str(work / 'desktop.png'), 'format': 'png'})
     if not candidate:
         wait_for(lambda: 'ARCHE_GREETER_READY' in log.read_text(errors='replace'), 120, 'login screen after logout')
@@ -82,9 +82,9 @@ if candidate:
         vm.start('upgraded')
         log = work / 'upgraded-serial.log'
         wait_for(lambda: 'ARCHE_DESKTOP_READY' in log.read_text(errors='replace'), 180,
-                 'upgraded SwayX desktop')
+                 'upgraded Sway desktop')
         vm.command('screendump', {'filename': str(work / 'upgraded-desktop.png'), 'format': 'png'})
     finally:
         vm.stop()
     print('Verified 2.0.0 upgrade, dotfile retention, cached rollback and upgraded desktop cold boot.')
-print(f'Verified UEFI boot, themed GRUB, splash, guided XFS installation, login and {desktop or "SwayX"} desktop.')
+print(f'Verified UEFI boot, themed GRUB, splash, guided XFS installation, login and {desktop or "Sway"} desktop.')

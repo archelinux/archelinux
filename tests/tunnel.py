@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / 'pkgs/arche-tunnel'
@@ -151,7 +151,8 @@ assert "Ali" not in json.dumps(config), 'the remark must not reach the disk'
 assert tunnel.summary(full) == '10.0.2.2:8443 (VLESS REALITY, cover site www.example.com)'
 
 # Kill switch: the complete list of what may pass.
-rules = tunnel.kill_switch(server, 968, 976)
+MARK = ('0x5ac31e07', '5ac3:1e00')
+rules = tunnel.kill_switch(server, 968, 976, MARK)
 assert UUID not in rules and PBK not in rules
 VIRTUAL = ('{ "bridge", "veth", "tun", "macvlan", "macvtap", "ipvlan", "ipvtap", "vlan", "dummy", "bond", "team", '
            '"wireguard", "vxlan", "geneve", "vrf", "ifb" }')
@@ -170,20 +171,19 @@ assert accepts(rules) == [
     'iifname "xray0" ct state established,related accept',
     'oifname "lo" accept',
     'oifname "xray0" accept',
-    'meta skuid 968 ip daddr 203.0.113.7 tcp dport 443 ct mark set ct mark or 0x10000000 meta mark set meta mark or 0x10000000 accept',
+    'meta skuid 968 ip daddr 203.0.113.7 tcp dport 443 ct mark set 0x5ac31e07 meta mark set 0x5ac31e07 meta priority set 5ac3:1e00 accept',
     # Only connections Xray opened (ct mark), not any process's.
-    'ip daddr 203.0.113.7 tcp dport 443 ct mark & 0x10000000 == 0x10000000 ct state established ct direction original '
-    'meta mark set meta mark or 0x10000000 accept',
-    'meta nfproto ipv4 meta skuid 976 udp sport 68 udp dport 67 meta mark set meta mark or 0x10000000 accept',
+    'ip daddr 203.0.113.7 tcp dport 443 ct mark 0x5ac31e07 ct state established ct direction original '
+    'meta mark set 0x5ac31e07 meta priority set 5ac3:1e00 accept',
+    'meta nfproto ipv4 meta skuid 976 udp sport 68 udp dport 67 accept',
     'iifname { "veth*", "vnet*", "tap*" } oifname { "veth*", "vnet*", "tap*" } accept',
     # netdev egress on every interface: physical ones send only what this machine's stack marked.
     'oifname "lo" accept',
     f'meta oifkind {VIRTUAL} accept',
     # Wi-Fi authentication only from root in this network namespace, and not through a macvtap interface.
     'meta skuid 0 ether type 0x888e accept',
-    'meta mark & 0x10000000 == 0x10000000 ether type arp accept',
-    'meta mark & 0x10000000 == 0x10000000 ip daddr 203.0.113.7 tcp dport 443 accept',
-    'meta mark & 0x10000000 == 0x10000000 udp sport 68 udp dport 67 accept',
+    'meta mark 0x5ac31e07 meta priority 5ac3:1e00 ether type arp accept',
+    'meta mark 0x5ac31e07 meta priority 5ac3:1e00 ip daddr 203.0.113.7 tcp dport 443 accept',
     'meta skuid 976 udp sport 68 udp dport 67 accept',
 ], accepts(rules)
 egress = rules.split('table netdev arche_tunnel {')[1]
@@ -196,17 +196,17 @@ bridge = rules.split('table bridge arche_tunnel {')[1]
 assert re.search(r'policy accept;\n\t\tmeta iifkind \{ "veth", "tun" \} return\n\t\tmeta mark set meta mark or 0x20000000\n\t\}', bridge)
 forward = rules.split('chain forward {')[1]
 assert forward.index('meta mark & 0x20000000 == 0x20000000 drop') < forward.index('accept')
-assert 'meta mark set meta mark or 0x10000000' in rules.split('table arp arche_tunnel {')[1]
+assert 'meta mark set 0x5ac31e07 meta priority set 5ac3:1e00' in rules.split('table arp arche_tunnel {')[1]
 for family in tunnel.FAMILIES:
     assert rules.index(f'delete table {family} arche_tunnel') < rules.index(f'table {family} arche_tunnel {{')
 assert 'flush ruleset' not in rules and 'ip6' not in rules
 # Without DHCP, ARP and EAPOL (while "set" switches over), and with no server at all.
-quiet = tunnel.kill_switch(server, 968, 976, local=False)
+quiet = tunnel.kill_switch(server, 968, 976, MARK, local=False)
 assert [line for line in accepts(rules) if line not in accepts(quiet)] == [
-    'meta nfproto ipv4 meta skuid 976 udp sport 68 udp dport 67 meta mark set meta mark or 0x10000000 accept',
-    'meta skuid 0 ether type 0x888e accept', 'meta mark & 0x10000000 == 0x10000000 ether type arp accept',
-    'meta mark & 0x10000000 == 0x10000000 udp sport 68 udp dport 67 accept', 'meta skuid 976 udp sport 68 udp dport 67 accept']
-closed = tunnel.kill_switch(None, 968, 976)
+    'meta nfproto ipv4 meta skuid 976 udp sport 68 udp dport 67 accept',
+    'meta skuid 0 ether type 0x888e accept', 'meta mark 0x5ac31e07 meta priority 5ac3:1e00 ether type arp accept',
+    'meta skuid 976 udp sport 68 udp dport 67 accept']
+closed = tunnel.BLOCK_ALL
 assert '203.0.113.7' not in closed and 'udp dport 67' not in closed and 'skuid' not in closed and 'ether type arp' not in closed
 assert accepts(closed) == [line for line in accepts(rules) if not re.search('sport 68|ether type|203.0.113.7', line)]
 assert re.findall(hooks, closed) == re.findall(hooks, rules)
@@ -397,7 +397,9 @@ with tempfile.TemporaryDirectory() as directory:
         assert (config_file.parent.stat().st_uid, config_file.parent.stat().st_gid) == (0, 968)
         assert (rules_file.stat().st_uid, rules_file.stat().st_gid) == (0, 0)
     assert json.loads(config_file.read_text()) == tunnel.xray_config(server)
-    assert rules_file.read_text() == tunnel.kill_switch(server, 968, 976)
+    # The mark that lets packets out is random, and the same in every rule.
+    mark = tunnel.packet_mark(root)
+    assert re.fullmatch('0x[0-9a-f]{8} [1-7][0-9a-f]{3}:[0-9a-f]{3}0', ' '.join(mark)) and rules_file.read_text() == tunnel.kill_switch(server, 968, 976, mark)
     for path, target in tunnel.MANAGED_LINKS.items():
         assert os.readlink(root / path) == str(target), path
     assert not list(root.rglob('.arche-tunnel-*')), 'no temporary files left behind'
@@ -418,6 +420,13 @@ with tempfile.TemporaryDirectory() as directory:
     before = {path: path.stat().st_mtime_ns for path in (config_file, rules_file)}
     assert tunnel.configure(root, second) is False
     assert before == {path: path.stat().st_mtime_ns for path in (config_file, rules_file)}
+    # It changes at boot, and only then: live connections keep it over an upgrade.
+    marks = [tunnel.packet_mark(root)]
+    for renew in (False, True, True, False):
+        tunnel.configure(root, second, renew_mark=renew)
+        marks.append(tunnel.packet_mark(root))
+        assert rules_file.read_text() == tunnel.kill_switch(second, 968, 976, marks[-1])
+    assert marks[0] == marks[1] != marks[2] != marks[3] == marks[4], marks
     # A stored configuration that was edited to something a link could not say is refused.
     original = config_file.read_text()
     for edit in (lambda c: c['outbounds'][0]['settings'].update(address='vpn.example.com'),
@@ -512,15 +521,21 @@ with patch.object(tunnel, 'require_root'), patch.object(tunnel, 'configured', re
         patch.object(tunnel, 'run', side_effect=lambda *command, **kwargs: commands.append(command)), \
         patch.object(tunnel, 'stored_server', side_effect=ValueError('bad json')):
     assert run_cli('apply', '--boot')[0] == 1
-    assert loaded == [tunnel.kill_switch(None, 968, 976)] and not commands
+    assert loaded == [tunnel.BLOCK_ALL] and not commands
     loaded.clear()
     assert run_cli('apply')[0] == 1 and not loaded, 'after an upgrade the loaded rules stay'
 with patch.object(tunnel, 'require_root'), patch.object(tunnel, 'configured', return_value=True), \
         patch.object(tunnel, 'stored_server', return_value=server), patch.object(tunnel, 'configure', return_value=True) as configure, \
         patch.object(tunnel, 'run', side_effect=lambda *command, **kwargs: commands.append(command)):
     assert run_cli('apply', '--boot')[0] == 0
-    configure.assert_called_once_with(Path('/'), server)
+    configure.assert_called_once_with(Path('/'), server, renew_mark=True)
     assert commands == [('nft', '-f', '/etc/arche-tunnel/kill-switch.nft')]
+    commands.clear()
+    # A disk that cannot be written at boot: the rules on it are loaded as they are.
+    configure.side_effect = [OSError(28, 'No space left on device'), False]
+    assert run_cli('apply', '--boot')[0] == 0 and configure.call_args == call(Path('/'), server)
+    assert commands == [('nft', '-f', '/etc/arche-tunnel/kill-switch.nft')]
+    configure.side_effect = None
     commands.clear()
     with patch.object(tunnel, 'in_chroot', return_value=True):
         assert run_cli('apply')[0] == 0 and not commands, 'a chroot never touches the live rules'

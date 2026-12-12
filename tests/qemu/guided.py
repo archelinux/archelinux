@@ -18,6 +18,10 @@ shutil.copyfile(Path(__file__).with_name('guided-live.sh'), share / 'install.sh'
 if local_repo := os.environ.get('ARCHE_TEST_LOCAL_REPO'):
     # Test-only: install packages built from this checkout before they are published.
     shutil.copytree(local_repo, share / 'localrepo')
+desktop = os.environ.get('ARCHE_TEST_DESKTOP')
+if desktop:
+    # Test another desktop choice from the installer's Desktop menu (niri, hyprland, sway).
+    (share / 'desktop').write_text(desktop + '\n')
 if candidate:
     shutil.copytree(candidate, share / 'candidate')
     shutil.copyfile(Path(__file__).with_name('rolling-upgrade.sh'), share / 'upgrade.sh')
@@ -51,7 +55,7 @@ try:
     for frame in range(24):
         vm.command('screendump', {'filename': str(work / f'boot-{frame:02d}.png'), 'format': 'png'})
         time.sleep(0.75)
-    wait_for(lambda: 'ARCHE_DESKTOP_READY' in log.read_text(errors='replace'), 180, 'installed SwayFX desktop')
+    wait_for(lambda: 'ARCHE_DESKTOP_READY' in log.read_text(errors='replace'), 180, f'installed {desktop or "SwayFX"} desktop')
     vm.command('screendump', {'filename': str(work / 'desktop.png'), 'format': 'png'})
     if not candidate:
         wait_for(lambda: 'ARCHE_GREETER_READY' in log.read_text(errors='replace'), 120, 'login screen after logout')
@@ -75,4 +79,4 @@ if candidate:
     finally:
         vm.stop()
     print('Verified 2.0.0 upgrade, dotfile retention, cached rollback and upgraded desktop cold boot.')
-print('Verified UEFI boot, themed GRUB, splash, guided XFS installation, greetd login and SwayFX session.')
+print(f'Verified UEFI boot, themed GRUB, splash, guided XFS installation, greetd login and {desktop or "SwayFX"} session.')

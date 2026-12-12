@@ -21,10 +21,10 @@ import json
 from pathlib import Path
 from archinstall.lib.disk.device_handler import device_handler
 from archinstall.lib.disk.default_layouts import suggest_single_disk_layout
-from archinstall.lib.models.device import DiskLayoutConfiguration, DiskLayoutType
+from archinstall.lib.models.device import DiskLayoutConfiguration, DiskLayoutType, FilesystemType
 
 device = device_handler.get_device(Path('/dev/vda'))
-layout = asyncio.run(suggest_single_disk_layout(device, separate_home=False))
+layout = asyncio.run(suggest_single_disk_layout(device, filesystem_type=FilesystemType.XFS, separate_home=False))
 config = {
     'kernels': ['linux-lts'],
     'bootloader_config': {'bootloader': 'Systemd-boot', 'uki': False, 'removable': False},
@@ -36,6 +36,8 @@ if Path('/run/arche-test/candidate').exists():
 else:
     del config['kernels']  # Exercise the default installed kernel choices on new media.
     del config['bootloader_config']  # And the default boot chain: themed GRUB, splash, greeter.
+    if Path('/run/arche-test/desktop').exists():
+        config['arche_desktop'] = Path('/run/arche-test/desktop').read_text().strip()
 Path('/run/arche-qa.json').write_text(json.dumps(config))
 PY
 /root/arche-install --silent --config /run/arche-qa.json --skip-ntp --skip-wkd --skip-wifi-check --skip-version-check
@@ -97,14 +99,33 @@ trap 'journalctl -b -u getty@tty1.service -u greetd.service -n 80 --no-pager' ER
 [[ $(uname -n) == archelinux ]]
 XDG_RUNTIME_DIR=/run/user/$(id -u tester)
 export XDG_RUNTIME_DIR
+session=sway
+[[ ! -r /etc/arche/session ]] || session=$(< /etc/arche/session)
+socket=
 for _ in {1..100}; do
-  SWAYSOCK=$(find "$XDG_RUNTIME_DIR" -name 'sway-ipc.*.sock' -print -quit 2>/dev/null || true)
-  if [[ -S $SWAYSOCK ]] && pgrep -u tester -x waybar; then break; fi
+  case $session in
+    sway) socket=$(find "$XDG_RUNTIME_DIR" -maxdepth 1 -name 'sway-ipc.*.sock' -print -quit 2>/dev/null || true) ;;
+    niri) socket=$(find "$XDG_RUNTIME_DIR" -maxdepth 1 -name 'niri.*.sock' -print -quit 2>/dev/null || true) ;;
+    hyprland) socket=$(find "$XDG_RUNTIME_DIR/hypr" -name '.socket.sock' -print -quit 2>/dev/null || true) ;;
+  esac
+  if [[ -S $socket ]] && pgrep -u tester -x waybar; then break; fi
   sleep 1
 done
-test -S "$SWAYSOCK"
+test -S "$socket"
 pgrep -u tester -x waybar
-runuser -u tester -- env XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" SWAYSOCK="$SWAYSOCK" swaymsg -t get_outputs
+compositor() {
+  case $session in
+    sway) runuser -u tester -- env XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" SWAYSOCK="$socket" swaymsg "$@" ;;
+    niri) runuser -u tester -- env XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" NIRI_SOCKET="$socket" niri msg "$@" ;;
+    hyprland) runuser -u tester -- env XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
+      HYPRLAND_INSTANCE_SIGNATURE="$(basename "$(dirname "$socket")")" hyprctl "$@" ;;
+  esac
+}
+case $session in
+  sway) compositor -t get_outputs ;;
+  niri) compositor outputs ;;
+  hyprland) compositor monitors ;;
+esac
 if [[ -f /etc/tmpfiles.d/arche-resolved.conf ]]; then
   for service in iwd systemd-networkd systemd-resolved; do
     systemctl is-active "$service"
@@ -122,7 +143,11 @@ if systemctl is-enabled -q greetd.service; then
   grep -qw quiet /proc/cmdline
   test "$(systemctl show -P Result plymouth-quit-wait.service)" = success
   sleep 20  # The host captures the desktop before logout.
-  runuser -u tester -- env XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" SWAYSOCK="$SWAYSOCK" swaymsg exit || true
+  case $session in
+    sway) compositor exit || true ;;
+    niri) compositor action quit --skip-confirmation || true ;;
+    hyprland) compositor dispatch 'hl.dsp.exit()' || pkill -u tester -x Hyprland || true ;;
+  esac
   for _ in {1..60}; do
     if pgrep -x tuigreet; then break; fi
     sleep 1

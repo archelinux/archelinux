@@ -1,12 +1,22 @@
 #!/bin/sh
 # Start the archelinux desktop. The login screen runs this; it also works from a TTY.
-# Choose the compositor with an argument, ARCHE_SESSION, or ~/.config/arche/session.
+# The compositor comes from, in order: an argument, ARCHE_SESSION,
+# ~/.config/arche/session, /etc/arche/session (set by the installer), or the
+# first one installed of Sway, Niri and Hyprland.
 session=${1:-${ARCHE_SESSION:-}}
-choice=${XDG_CONFIG_HOME:-$HOME/.config}/arche/session
-if [ -z "$session" ] && [ -r "$choice" ]; then
-    read -r session < "$choice" || true
+for choice in "${XDG_CONFIG_HOME:-$HOME/.config}/arche/session" /etc/arche/session; do
+    if [ -z "$session" ] && [ -r "$choice" ]; then
+        read -r session < "$choice" || true
+    fi
+done
+if [ -z "$session" ]; then
+    for candidate in sway niri hyprland; do
+        if command -v "$candidate" >/dev/null 2>&1; then
+            session=$candidate
+            break
+        fi
+    done
 fi
-session=${session:-sway}
 
 export XDG_SESSION_TYPE=wayland
 case $session in
@@ -18,8 +28,23 @@ case $session in
         fi
         exec sway
         ;;
+    niri)
+        export XDG_CURRENT_DESKTOP=niri XDG_SESSION_DESKTOP=niri
+        exec niri-session
+        ;;
+    hyprland)
+        export XDG_CURRENT_DESKTOP=Hyprland XDG_SESSION_DESKTOP=Hyprland
+        if command -v start-hyprland >/dev/null 2>&1; then
+            exec start-hyprland
+        fi
+        exec Hyprland
+        ;;
+    '')
+        echo "arche-session: no desktop installed (Sway, Niri or Hyprland)" >&2
+        exit 1
+        ;;
     *)
-        echo "arche-session: unknown session '$session'" >&2
+        echo "arche-session: unknown session '$session' (use sway, niri or hyprland)" >&2
         exit 1
         ;;
 esac

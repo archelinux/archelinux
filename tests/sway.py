@@ -7,7 +7,8 @@ import tempfile
 
 root = Path(__file__).resolve().parents[1]
 skel = root / 'pkgs/arche-tui-stack/files/usr/share/arche/skel'
-sway = (skel / '.config/sway/config').read_text()
+share = root / 'pkgs/arche-tui-stack/files/usr/share/arche'
+sway = (share / 'sway/config').read_text()
 assert 'set $mod Mod1' in sway.splitlines()
 assert 'default_border pixel 1' in sway
 assert 'default_floating_border pixel 1' in sway

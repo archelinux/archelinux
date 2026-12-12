@@ -5,7 +5,8 @@ from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
 from archinstall.lib.models.device import DiskLayoutType, EncryptionType, FilesystemType, ModificationStatus
-from archinstall.arche import package_plan, prepare_target, root_layout_error, setup_network
+from archinstall.arche import (DESKTOP_NAMES, DESKTOPS, desktop_summary, package_plan, prepare_target,
+                               root_layout_error, session_name, setup_network)
 from archinstall.lib.models.network import NicType
 from archinstall.lib.args import ArchConfig, Arguments
 from archinstall.lib.global_menu import GlobalMenu
@@ -31,7 +32,8 @@ for settings, mode in network_modes:
         run.assert_called_once_with(['bash', '/usr/share/arche/install-network', '/mnt', mode], check=True)
     assert [nic.iface for nic in calls] == (['enp1s0'] if mode == 'manual' else [])
 assert ArchConfig.from_config({'hostname': 'workstation'}, Arguments()).hostname == 'workstation'
-assert {'bat', 'tmux', 'arche-swayfx', 'neovim'} <= set(config.arche_tools)
+assert {'bat', 'tmux', 'neovim'} <= set(config.arche_tools) and config.arche_desktop == 'arche-swayfx'
+assert 'arche-swayfx' in package_plan(config) and 'arche-swayfx' not in config.arche_tools
 assert set(config.kernels) == {'linux-zen', 'linux-lts'}
 assert {'foot', 'swaylock', 'fuzzel', 'arche-zsh', 'grim', 'slurp', 'wl-clipboard', 'wiremix', 'bluez', 'bluez-utils', 'android-tools',
         'android-udev', 'libmtp', 'fastfetch', 'go', 'gopls'} <= set(package_plan(config))
@@ -52,10 +54,40 @@ assert 'foot' in package_plan(legacy_terminals) and 'alacritty' not in package_p
 config.arche_tools = ['github-cli']
 assert 'github-cli' in package_plan(config)
 assert ArchConfig.from_config(config.safe_config(), Arguments()).arche_tools == ['github-cli']
+# Configurations from 2.0 listed the desktop among the tools.
 for selection in (['arche-swayfx'], ['sway', 'arche-swayfx']):
-    config.arche_tools = selection
-    plan = package_plan(config)
+    legacy_desktop = ArchConfig.from_config({'arche_tools': selection}, Arguments())
+    assert legacy_desktop.arche_desktop == 'arche-swayfx' and legacy_desktop.arche_tools == []
+    plan = package_plan(legacy_desktop)
     assert {'arche-swayfx', 'foot', 'grim', 'waybar'} <= set(plan) and 'sway' not in plan
+assert ArchConfig.from_config({'arche_tools': ['sway', 'bat']}, Arguments()).arche_desktop == 'sway'
+assert ArchConfig.from_config({'arche_tools': ['bat']}, Arguments()).arche_desktop == 'none'
+for desktop, session, portal in (('arche-swayfx', 'sway', 'xdg-desktop-portal-wlr'), ('sway', 'sway', 'xdg-desktop-portal-wlr'),
+                                 ('niri', 'niri', 'xdg-desktop-portal-gnome'), ('hyprland', 'hyprland', 'xdg-desktop-portal-hyprland')):
+    chosen = ArchConfig.from_config({'arche_desktop': desktop, 'arche_tools': ['bat']}, Arguments())
+    assert ArchConfig.from_config(chosen.safe_config(), Arguments()).arche_desktop == desktop
+    plan = package_plan(chosen)
+    assert {desktop, portal, 'arche-greeter', 'waybar', 'foot', 'fuzzel', 'swaylock', 'wiremix'} <= set(plan), plan
+    assert not (set(DESKTOPS) - {desktop}) & set(plan)
+    assert session_name(chosen) == session and DESKTOP_NAMES[desktop] in desktop_summary(chosen)
+    with TemporaryDirectory() as directory, patch('archinstall.arche.shutil.copytree'), patch('archinstall.arche.shutil.copyfile'):
+        installation = Mock(target=Path(directory), _kernel_params=[])
+        prepare_target(installation, chosen)
+        assert (Path(directory) / 'etc/arche/session').read_text() == session + '\n'
+        installation.enable_service.assert_any_call('greetd.service')
+console = ArchConfig.from_config({'arche_desktop': 'none'}, Arguments())
+assert 'tmux' in console.arche_tools and session_name(console) is None
+assert not {'arche-greeter', 'waybar', 'foot', 'swaylock'} & set(package_plan(console))
+assert 'text console' in desktop_summary(console)
+with TemporaryDirectory() as directory, patch('archinstall.arche.shutil.copytree'), patch('archinstall.arche.shutil.copyfile'):
+    installation = Mock(target=Path(directory), _kernel_params=[])
+    prepare_target(installation, console)
+    assert not (Path(directory) / 'etc/arche/session').exists()
+    assert call('greetd.service') not in installation.enable_service.call_args_list
+# The full terminal bundle brings Sway with it, so it still gets the login screen.
+bundle = ArchConfig.from_config({'arche_desktop': 'none', 'arche_tools': ['arche-tui-stack']}, Arguments())
+assert session_name(bundle) == 'sway' and 'arche-greeter' in package_plan(bundle)
+config.arche_desktop = 'none'
 workflow_tools = {'worktrunk', 'herdr', 'lazyagents', 'difftastic', 'playwright', 'openspec', 'beads', 'ccusage'}
 optional_tools = {'paru', 'yazi', 'btop', 'arche-waybar-github', 'firefox', 'arche-agent-desktop'} | workflow_tools
 assert optional_tools.isdisjoint(package_plan(ArchConfig.from_config({}, Arguments())))
@@ -85,6 +117,7 @@ with TemporaryDirectory() as target, patch('archinstall.arche.shutil.copytree'),
     installation = Mock(target=Path(target), _kernel_params=[])
     prepared = ArchConfig.from_config({'arche_tools': ['google-chrome', 'spotify', 'sway']}, Arguments())
     prepare_target(installation, prepared)
+    assert (Path(target) / 'etc/arche/session').read_text() == 'sway\n'
     assert installation.arch_chroot.call_args_list[1:3] == [
         call('flatpak remote-add --system --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo'),
         call('flatpak install --system --noninteractive flathub com.google.Chrome com.spotify.Client', peek_output=True),
@@ -129,8 +162,9 @@ with patch.object(guided.tui, 'run', return_value=None) as render:
     render.assert_called_once()
     menu = render.call_args.args[0]
     assert isinstance(menu, GlobalMenu) and menu._title == 'archelinux'
-for key in ('arche_tools', 'disk_config', 'kernels', 'packages'):
+for key in ('arche_desktop', 'arche_tools', 'disk_config', 'kernels', 'packages'):
     assert menu._item_group.find_by_key(key).action is not None
+assert 'profile_config' not in [item.key for item in menu._item_group.items]
 config = ArchConfig.from_config({'arche_tools': [], 'kernels': ['linux']}, Arguments())
 assert set(package_plan(config)) == {
     'arche-workspace-defaults', 'arche-maintenance', 'arche-zsh', 'fastfetch', 'iwd',
@@ -140,7 +174,7 @@ assert ArchConfig.from_config(config.safe_config(), Arguments()).arche_tools == 
 config.arche_tools = ['bat', 'nvidia-open-dkms', 'ollama']
 assert {'bat', 'linux-headers', 'arche-inference-defaults'} <= set(package_plan(config))
 assert not {'sway', 'tmux', 'linux-lts-headers', 'cuda'} & set(package_plan(config))
-for invalid in ({'arche_shell': 'fish'}, {'arche_tools': ['missing-package']}):
+for invalid in ({'arche_shell': 'fish'}, {'arche_tools': ['missing-package']}, {'arche_desktop': 'gnome'}):
     try:
         ArchConfig.from_config(invalid, Arguments())
     except ValueError:

@@ -41,6 +41,7 @@ jobs:
               pacman -Syu --needed --noconfirm archiso grub git base-devel sudo python python-yaml shellcheck xfsprogs
               losetup --find
               bash tests/check.sh
+              bash tests/compositor-configs.sh
               ./scripts/build-repo.sh
               PYTHONPATH=/workspace/airootfs/usr/share/arche/installer python -P tests/guided-installer.py
               mkarchiso -v -w /tmp/archiso-tmp -o /workspace/out /workspace

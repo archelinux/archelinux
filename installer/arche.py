@@ -15,8 +15,25 @@ BROWSER_DEFAULTS = {
     'google-chrome': ('com.google.Chrome.desktop', '/usr/local/bin/arche-chrome'),
 }
 
-# Sway's key bindings, bar and session hooks use these companions.
-SWAY_SESSION = 'foot fuzzel mako swaybg waybar python iproute2 swayidle swaylock xorg-xwayland xdg-desktop-portal-wlr xdg-desktop-portal-gtk grim slurp wl-clipboard librsvg brightnessctl wireplumber playerctl pipewire pipewire-pulse pipewire-alsa ttf-jetbrains-mono-nerd ttf-nerd-fonts-symbols-mono noto-fonts noto-fonts-emoji'.split()
+# Every desktop shares the same key bindings, bar, launcher, notifications and locking.
+DESKTOP_COMMON = 'foot fuzzel mako swaybg waybar python iproute2 swayidle swaylock xorg-xwayland xdg-desktop-portal-gtk grim slurp wl-clipboard librsvg brightnessctl wireplumber playerctl pipewire pipewire-pulse pipewire-alsa ttf-jetbrains-mono-nerd ttf-nerd-fonts-symbols-mono noto-fonts noto-fonts-emoji'.split()
+# The desktop decides what the login screen starts. 'none' keeps the text console login.
+DESKTOPS = {
+    'arche-swayfx': 'SwayFX   Sway with backdrop blur and rounded corners (default)',
+    'sway': 'Sway     The stock i3-compatible tiling compositor',
+    'niri': 'Niri     Scrollable tiling: windows open in columns on an endless strip',
+    'hyprland': 'Hyprland Dynamic tiling with animations, configured in Lua',
+}
+NO_DESKTOP = 'none'
+DEFAULT_DESKTOP = 'arche-swayfx'
+DESKTOP_NAMES = {'arche-swayfx': 'SwayFX', 'sway': 'Sway', 'niri': 'Niri', 'hyprland': 'Hyprland'}
+DESKTOP_SESSION = {'arche-swayfx': 'sway', 'sway': 'sway', 'niri': 'niri', 'hyprland': 'hyprland'}
+DESKTOP_PACKAGES = {
+    'arche-swayfx': ['xdg-desktop-portal-wlr'],
+    'sway': ['xdg-desktop-portal-wlr'],
+    'niri': ['xwayland-satellite', 'xdg-desktop-portal-gnome'],
+    'hyprland': ['xdg-desktop-portal-hyprland', 'hyprpolkitagent'],
+}
 ALWAYS_INSTALLED = [
     'arche-workspace-defaults', 'arche-maintenance', 'arche-zsh', 'iwd', 'fastfetch',
     'android-tools', 'android-udev', 'libmtp',
@@ -27,8 +44,6 @@ TOOLS = {
     'arche-agentic-core': 'Developer runtimes: Python, Go, uv, Bun, cargo-binstall, ast-grep and tree-sitter CLI',
     'arche-agent-desktop': 'Detachable graphical desktops for local computer-use agents',
     'arche-cuda': 'NVIDIA bundle: full base profile, open DKMS driver, CUDA and cuDNN (large Arch downloads)',
-    'sway': 'Arche tiling desktop with Foot, Fuzzel, Waybar, audio, screen sharing and locking',
-    'arche-swayfx': 'Sway workspace with backdrop blur and rounded window corners (replaces stock Sway)',
     'tmux': 'Terminal multiplexer', 'neovim': 'LazyVim editor with the archevim colorscheme (first launch downloads plugins)',
     'foot': 'Wayland terminal',
     'bat': 'File viewer with syntax highlighting', 'eza': 'Directory listings',
@@ -63,7 +78,7 @@ TOOLS = {
     'llama.cpp': 'GGUF inference tools', 'cuda': 'NVIDIA compute toolkit',
     'cudnn': 'NVIDIA neural network library', 'nvidia-open-dkms': 'NVIDIA open kernel modules',
 }
-DEFAULT_TOOLS = 'arche-swayfx tmux neovim bat eza ripgrep fd fzf zoxide direnv git git-delta lazygit jq base-devel go'.split()
+DEFAULT_TOOLS = 'tmux neovim bat eza ripgrep fd fzf zoxide direnv git git-delta lazygit jq base-devel go'.split()
 
 # Keep kernel and udev chatter off the screen; errors and the splash still show.
 QUIET_BOOT = ['loglevel=3', 'rd.udev.log_level=3']
@@ -109,6 +124,7 @@ def installation_review(config):
             lines.append('Installer disk encryption is off.')
 
     lines.extend(['', 'New accounts use Zsh with Oh My Zsh.',
+                  desktop_summary(config),
                   boot_summary(config),
                   'Kernels: ' + ', '.join(config.kernels),
                   'Always installed: ' + ', '.join(ALWAYS_INSTALLED),
@@ -128,11 +144,71 @@ def installation_review(config):
     return '\n'.join(lines)
 
 
+async def select_desktop(preset):
+    items = [MenuItem(label, value=name) for name, label in DESKTOPS.items()]
+    items.append(MenuItem('None     Console only: log in on the text console', value=NO_DESKTOP))
+    group = MenuItemGroup(items, sort_items=False)
+    group.set_selected_by_value(preset)
+    result = await Selection(group, header='Choose the desktop the login screen starts. All of them share the same keys: '
+                             'Alt+Return terminal, Alt+D launcher, Alt+h/j/k/l focus. Your own config files override every default.',
+                             allow_skip=True).show()
+    return result.get_value() if result.type_ == ResultType.Selection else preset
+
+
+def preview_desktop(item):
+    name = item.value
+    if name in DESKTOPS:
+        return DESKTOPS[name].split(maxsplit=1)[1] + '\nStarted by the tuigreet login screen. Press F2 there to pick another installed session.'
+    return 'No graphical desktop. New users log in on the text console.'
+
+
+def split_desktop(args_config, tools):
+    """Return the desktop choice and the remaining tools.
+
+    Configurations written by 2.0 and earlier listed the desktop among the
+    tools; an empty tool list there meant a console install.
+    """
+    listed = [name for name in DESKTOPS if name in tools]
+    tools = [name for name in tools if name not in DESKTOPS]
+    if 'arche_desktop' in args_config:
+        choice = args_config['arche_desktop'] or NO_DESKTOP
+    elif 'arche_tools' in args_config:
+        choice = listed[0] if listed else NO_DESKTOP
+    else:
+        choice = DEFAULT_DESKTOP
+    if choice != NO_DESKTOP and choice not in DESKTOPS:
+        raise ValueError(f'Unknown desktop {choice!r}; choose one of {", ".join([*DESKTOPS, NO_DESKTOP])}')
+    return choice, tools
+
+
+def chosen_desktop(config):
+    choice = getattr(config, 'arche_desktop', NO_DESKTOP)
+    return choice if choice in DESKTOPS else None
+
+
+def session_name(config):
+    """The compositor arche-session starts, or None for a console install."""
+    if desktop := chosen_desktop(config):
+        return DESKTOP_SESSION[desktop]
+    for name in ('arche-swayfx', 'sway', 'arche-tui-stack', 'niri', 'hyprland'):
+        if name in config.arche_tools + config.packages:
+            return {'niri': 'niri', 'hyprland': 'hyprland'}.get(name, 'sway')
+    return None
+
+
+def desktop_summary(config):
+    if desktop := chosen_desktop(config):
+        return f'Desktop: {DESKTOP_NAMES[desktop]}, started by the login screen.'
+    if session := session_name(config):
+        return f'Desktop: none chosen; {session} from the selected software starts at the login screen.'
+    return 'Desktop: none. Log in on the text console.'
+
+
 async def select_tools(preset):
     group = MenuItemGroup([MenuItem(f'{name}  {description}', value=name)
                            for name, description in TOOLS.items()], sort_items=False)
     group.set_selected_by_value(preset)
-    result = await Selection(group, header='Space toggles a tool. Sway includes Foot, Fuzzel, Waybar, audio, screen sharing and locking. Clear all selections for a console install.',
+    result = await Selection(group, header='Space toggles a tool. Choose the desktop under Desktop; every desktop includes Foot, Fuzzel, Waybar, audio, screen sharing and locking.',
                              multi=True, enable_filter=True, allow_skip=True, allow_reset=True).show()
     if result.type_ == ResultType.Reset:
         return []
@@ -210,13 +286,17 @@ def boot_summary(config):
 
 def login_screen(config):
     """A graphical session gets the greeter; console installs keep the TTY login."""
-    return bool({'sway', 'arche-swayfx', 'arche-tui-stack'}.intersection(config.arche_tools + config.packages))
+    return session_name(config) is not None
 
 
 def package_plan(config):
     validate_tools(config.arche_tools)
     tools = ['flatpak' if name in FLATHUB_APPS else name for name in config.arche_tools]
     packages = [*ALWAYS_INSTALLED, *tools]
+    desktops = [name for name in DESKTOPS if name == chosen_desktop(config) or name in config.packages]
+    for desktop in desktops:
+        packages.append(desktop)
+        packages.extend(DESKTOP_PACKAGES[desktop])
     if 'arche-swayfx' in packages and 'sway' in packages:
         packages.remove('sway')
     if themed_splash(config) or uses_grub(config):
@@ -225,10 +305,9 @@ def package_plan(config):
         packages.append('grub')
     if login_screen(config):
         packages.append('arche-greeter')
-    sway_session = {'sway', 'arche-swayfx'}.intersection(packages + config.packages)
-    if sway_session:
-        packages.extend(SWAY_SESSION)
-    if sway_session or 'arche-tui-stack' in packages + config.packages:
+    if desktops:
+        packages.extend(DESKTOP_COMMON)
+    if desktops or 'arche-tui-stack' in packages + config.packages:
         packages.extend(DESKTOP_CONTROLS)
     if 'yazi' in packages + config.packages:
         packages.append('udisks2')
@@ -326,6 +405,9 @@ def prepare_target(installation, config):
     installation.enable_service('paccache.timer')
     if 'arche-greeter' in packages:
         installation.enable_service('greetd.service')
+        session = target / 'etc/arche/session'
+        session.parent.mkdir(parents=True, exist_ok=True)
+        session.write_text(session_name(config) + '\n')
     if 'bluez' in packages:
         installation.enable_service('bluetooth.service')
 

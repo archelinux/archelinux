@@ -1,0 +1,152 @@
+// archelinux Waybar layout for Niri, generated from the Sway layout.
+// To customize it, copy it to ~/.config/waybar/niri.jsonc; arche-waybar prefers that file.
+{
+  "layer": "top",
+  "position": "top",
+  "height": 34,
+  "modules-center": [
+    "clock"
+  ],
+  "niri/workspaces": {
+    "disable-scroll": true,
+    "all-outputs": true,
+    "format": "{name}",
+    "persistent-workspaces": {
+      "1": [],
+      "2": [],
+      "3": [],
+      "4": [],
+      "5": [],
+      "6": [],
+      "7": [],
+      "8": [],
+      "9": []
+    }
+  },
+  "cpu": {
+    "format": "\uf2db {usage}%",
+    "interval": 5,
+    "on-click": "foot -e top",
+    "tooltip": false
+  },
+  "memory": {
+    "format": "\uf0a0 {percentage}%",
+    "interval": 5,
+    "tooltip-format": "{used:0.1f}G / {total:0.1f}G used"
+  },
+  "wireplumber": {
+    "format": "\uf028  {volume}%",
+    "format-muted": "\uf026  muted",
+    "on-click": "foot -e wiremix",
+    "scroll-step": 5,
+    "on-click-right": "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"
+  },
+  "network": {
+    "format-wifi": "\uf1eb  {signalStrength}%",
+    "format-ethernet": "\uf1e6  {ifname}",
+    "format-disconnected": "\uf127  offline",
+    "tooltip-format": "{ifname}: {ipaddr}/{cidr}",
+    "interval": 10,
+    "tooltip-format-wifi": "{essid} \u00b7 {ipaddr}/{cidr}",
+    "on-click": "foot -e iwctl"
+  },
+  "custom/github": {
+    "exec-if": "test -x /usr/bin/arche-waybar-github",
+    "exec": "/usr/bin/arche-waybar-github",
+    "return-type": "json",
+    "interval": 120,
+    "hide-empty-text": true,
+    "on-click": "xdg-open https://github.com/notifications"
+  },
+  "battery": {
+    "states": {
+      "warning": 20,
+      "critical": 10
+    },
+    "format": "{icon} {capacity}%",
+    "format-charging": "\uf0e7 {capacity}%",
+    "format-plugged": "\uf0e7 {capacity}%",
+    "format-icons": [
+      "\uf244",
+      "\uf243",
+      "\uf242",
+      "\uf241",
+      "\uf240"
+    ]
+  },
+  "tray": {
+    "icon-size": 16,
+    "spacing": 8
+  },
+  "clock": {
+    "interval": 1,
+    "format": "<span foreground=\"#bdc1c6\">{0:%a %d %b %Y}</span>  \u00b7  {0:%H:%M:%S}",
+    "format-alt": "{:%A, %B %d, %Y (%T)}",
+    "tooltip-format": "<tt><small>{calendar}</small></tt>"
+  },
+  "margin": "13 13 0 13",
+  "modules-left": [
+    "niri/workspaces",
+    "niri/window"
+  ],
+  "modules-right": [
+    "privacy",
+    "custom/github",
+    "custom/gpu",
+    "cpu",
+    "memory",
+    "custom/disk",
+    "custom/vpn",
+    "network",
+    "bluetooth",
+    "tray",
+    "niri/language",
+    "wireplumber",
+    "battery"
+  ],
+  "niri/window": {
+    "max-length": 42,
+    "tooltip": false
+  },
+  "privacy": {
+    "icon-size": 16,
+    "modules": [
+      {
+        "type": "screenshare"
+      },
+      {
+        "type": "audio-in"
+      }
+    ]
+  },
+  "custom/disk": {
+    "exec": "/usr/lib/arche/waybar-status disk",
+    "return-type": "json",
+    "interval": 60,
+    "hide-empty-text": true
+  },
+  "custom/gpu": {
+    "exec": "/usr/lib/arche/waybar-status gpu",
+    "return-type": "json",
+    "interval": 10,
+    "hide-empty-text": true
+  },
+  "custom/vpn": {
+    "exec": "/usr/lib/arche/waybar-status vpn",
+    "return-type": "json",
+    "interval": 15,
+    "hide-empty-text": true
+  },
+  "bluetooth": {
+    "format": "\uf294",
+    "format-disabled": "\uf294 off",
+    "format-no-controller": "",
+    "format-connected": "\uf294 {num_connections}",
+    "on-click": "foot -e bluetoothctl"
+  },
+  "niri/language": {
+    "format": "{shortDescription}",
+    "tooltip-format": "{long}",
+    "on-click": "niri msg action switch-layout next"
+  }
+}

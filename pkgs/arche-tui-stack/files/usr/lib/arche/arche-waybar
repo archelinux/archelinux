@@ -1,0 +1,22 @@
+#!/bin/sh
+# Start Waybar with the bar layout for a compositor. Sway uses Waybar's normal
+# config; Niri and Hyprland use ~/.config/waybar/<desktop>.jsonc when present,
+# otherwise the archelinux layout. Both share ~/.config/waybar/style.css.
+config=${XDG_CONFIG_HOME:-$HOME/.config}/waybar
+case ${1:-} in
+    sway) exec waybar ;;
+    niri | hyprland)
+        style=
+        [ -r "$config/style.css" ] && style=$config/style.css
+        for file in "$config/$1.jsonc" "/usr/share/arche/waybar/$1.jsonc"; do
+            if [ -r "$file" ]; then
+                if [ -n "$style" ]; then
+                    exec waybar -c "$file" -s "$style"
+                fi
+                exec waybar -c "$file"
+            fi
+        done
+        ;;
+esac
+echo "usage: arche-waybar sway|niri|hyprland" >&2
+exit 2

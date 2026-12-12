@@ -1,6 +1,6 @@
 # Architecture and maintenance
 
-An Arch-based system for Neovim, tmux, and local agent workflows. The tuigreet login screen on TTY1 starts Sway, with a titlebar-free Litho Dark desktop with a one-pixel focus outline and a subtle Arche logo over dark violet gradients. TTY2–6 remain console recovery sessions. The new installer provisions Zsh with Oh My Zsh. Local model services are opt-in.
+An Arch-based system for Neovim, tmux, and local agent workflows. The tuigreet login screen on TTY1 starts the desktop chosen in the installer (SwayFX by default; Sway, Niri and Hyprland are the alternatives), with a titlebar-free Litho Dark desktop with a one-pixel focus outline and a subtle Arche logo over dark violet gradients. TTY2–6 remain console recovery sessions. The new installer provisions Zsh with Oh My Zsh. Local model services are opt-in.
 
 ## Guided installer in new builds
 
@@ -15,7 +15,7 @@ The fixed XFS layout, mount tuning and unattended QEMU path described below refe
 - **Storage:** XFS with reflink and CRC enabled, 512-byte inodes, 16 allocation groups. Root mounts with `rw,noatime,nodiratime,logbufs=8,logbsize=256k,allocsize=64M` and fstab dump/fsck fields `0 0`.
 - **Kernels:** Arch's `linux-zen` and matching headers, plus `linux-lts` and headers. Zen is the permitted performance-kernel fallback; no CachyOS repository is required. LTS provides a recovery boot choice, not a security-hardening guarantee.
 - **Boot:** a themed GRUB menu on UEFI and BIOS (package `arche-boot-theme`, copied to `/boot/grub/themes/arche` so it loads even when the root filesystem is encrypted). Zen is the first entry, LTS is under **Advanced options**, and the menu waits three seconds. The `arche` Plymouth splash covers kernel messages and asks for the LUKS passphrase. `loglevel=3 rd.udev.log_level=3` keeps the remaining boot output quiet. systemd-boot, Limine, UKIs and the stock Plymouth themes remain choices under **Bootloader** in the installer. The live USB boots LTS.
-- **Login:** desktop installs enable `greetd` with tuigreet (package `arche-greeter`, configuration in `/etc/greetd/arche.toml`). It starts `arche-session`, which runs Sway with the NVIDIA fallback below. Press F2 to choose another installed session and F12 for power options. Console-only installs keep the TTY login.
+- **Login:** desktop installs enable `greetd` with tuigreet (package `arche-greeter`, configuration in `/etc/greetd/arche.toml`). It starts `arche-session`, which reads the compositor from `~/.config/arche/session` or the installer's `/etc/arche/session` (`sway`, `niri` or `hyprland`) and runs Sway with the NVIDIA fallback below. Press F2 to choose another installed session and F12 for power options. Console-only installs keep the TTY login.
 - **Memory:** RAM-sized zstd ZRAM at priority 100; the requested VM, dirty-page and inotify tuning lives in `airootfs/etc/sysctl.d/99-arche-perf.conf`.
 - **Recovery:** weekly `paccache.timer` and a transaction hook retain three cached versions. `arche-rollback PACKAGE` selects the newest cached version older than the installed version using pacman's metadata and version ordering. It rejects prefix matches and missing history. This is package recovery, not a filesystem backup; related libraries may need coordinated downgrades. Only versions actually downloaded remain available.
 
@@ -122,6 +122,28 @@ not a guarantee for every driver. No hook is added to the live root installer.
 `useradd -m -U -k /usr/share/arche/skel` copies all templates directly into the
 new user's home and assigns their ownership. Package templates never claim
 Bash-owned `/etc/skel` files.
+
+### Defaults you can override
+
+Arche settings are defaults, not requirements. The desktop configuration
+lives in `/usr/share/arche` and package updates keep it current. Your files in
+`~/.config` load those defaults first, then apply your own settings:
+
+| Desktop | Your file | Loads |
+| --- | --- | --- |
+| Sway | `~/.config/sway/config` | `include /usr/share/arche/sway/config` |
+| Niri | `~/.config/niri/config.kdl` | `include "/usr/share/arche/niri/config.kdl"` |
+| Hyprland | `~/.config/hypr/hyprland.lua` | `dofile("/usr/share/arche/hypr/hyprland.lua")` |
+
+Anything after that line overrides the default: a setting, a bind for the same
+keys (Hyprland needs `hl.unbind` first), or nothing at all if you delete the
+line and write your own configuration. `arche-defaults list` shows which files
+still match the defaults, `arche-defaults diff sway` compares yours with a fresh
+copy, and `arche-defaults reset sway` restores it after backing up yours. Niri
+and Hyprland start Waybar through `arche-waybar`, which uses
+`~/.config/waybar/niri.jsonc` or `hyprland.jsonc` when you create one.
+Accounts created by 2.0.0 and earlier keep their full Sway file and do not
+receive later changes to the defaults until they run `arche-defaults reset sway`.
 
 Sway fills the output with Twin Blades from `/usr/share/arche/twin-blades.jpg`. The artwork comes from the [dharmx/walls collection](https://github.com/dharmx/walls/blob/e8d8a42e4fbecb2cf9619995edbc7ce19610bbd8/anime/aeb9uhrbr41a1.webp). Artist and redistribution license are unverified.
 

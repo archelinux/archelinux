@@ -2,7 +2,7 @@
 pkgbase=arche-boot
 pkgname=(arche-boot-theme arche-greeter)
 pkgver=1.0.0
-pkgrel=3
+pkgrel=4
 pkgdesc='archelinux boot menu, boot splash and login screen'
 arch=('any')
 url='https://github.com/archelinux/archelinux'
@@ -22,8 +22,8 @@ sha256sums=('c068d88bea628c5b87518794089388ea045ceee9b4d6f256fb5b69f9ebb250a2'
             '171ca247478d932bb6019726e02e8565bc2eff8a7f2a3d82151d58cd94cbcc34'
             'e1dd610aa01be3b196905b6476fb50420edaddcb9426d95c44a8b9326a824901'
             'a7f0d14c908f7e0b68ea765499e6ed969088b0a632a3282a896ed62b2ba120dd'
-            '6b3d704327c3308b38ebc778cc490029eeee236761f9f64d6cdda8471fc2ae44'
-            'd8cf1e42292b77cf90b7df40412868293fb78d1963ef242360adb2ef3859182e'
+            '29f49a892e1a852edce99c6afc702d3bdbd184d56a0c1477e75f4aa2f164c25a'
+            '7af3762531f9182f27e4033338371de1905c57f0c0b7573209d6343cbb8633c3'
             '47711504929ebcab4442eb9a35e84ed235111ae1dc0e5f2e51a6473096e0424c'
             '98676b44ed75bf6fd6d0ff6e3cec6b93de53345b087183c7d829f9875a709a7d'
             'ff7c6e7adce0c4bc5987888d71e34f48e4727d9fa2c383145ded0206db95399f')

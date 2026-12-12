@@ -1,8 +1,8 @@
 # Maintainer: Arche Linux maintainers
 pkgname=arche-swayfx
 pkgver=1.0.0
-pkgrel=9
-pkgdesc='Rounded window corners and dark app preference for the SwayX session'
+pkgrel=10
+pkgdesc='Rounded window corners and dark app preference for the archelinux Sway session'
 arch=('any')
 url='https://github.com/archelinux/archelinux'
 license=('GPL-3.0-only')
@@ -14,6 +14,6 @@ sha256sums=('8f74ac6b40568ba48e95f97b9f0108b296919ea6a135eaa9368d395bb419d46d'
 
 package() {
   install -Dm644 "$srcdir/90-arche-corners.conf" "$pkgdir/etc/sway/config.d/90-arche-corners.conf"
-  # SwayX prefers dark apps; other desktops keep their own default.
+  # archelinux Sway prefers dark apps; other desktops keep their own default.
   install -Dm644 "$srcdir/90_arche-dark.gschema.override" "$pkgdir/usr/share/glib-2.0/schemas/90_arche-dark.gschema.override"
 }

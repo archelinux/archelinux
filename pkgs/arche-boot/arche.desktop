@@ -1,5 +1,5 @@
 [Desktop Entry]
-Name=SwayX
-Comment=Sway with the Arche configuration
+Name=Sway
+Comment=SwayFX with the archelinux configuration
 Exec=arche-session
 Type=Application

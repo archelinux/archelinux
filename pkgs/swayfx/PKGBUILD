@@ -1,7 +1,7 @@
 # Maintainer: archelinux maintainers
 pkgname=swayfx
 pkgver=0.6.1
-pkgrel=3
+pkgrel=4
 pkgdesc='Sway compositor with blur and rounded corners'
 arch=('x86_64')
 url='https://github.com/WillPower3309/swayfx'
@@ -22,6 +22,10 @@ build() {
 
 package() {
   DESTDIR="$pkgdir" meson install -C build
+  # arche-greeter's "Sway" session (arche-session) is the one login entry; the
+  # stock one would list Sway twice and skip the archelinux session setup.
+  rm "$pkgdir/usr/share/wayland-sessions/sway.desktop"
+  rmdir "$pkgdir/usr/share/wayland-sessions"
   install -Dm644 50-systemd-user.conf "$pkgdir/etc/sway/config.d/50-systemd-user.conf"
   install -Dm644 sway-portals.conf "$pkgdir/usr/share/xdg-desktop-portal/sway-portals.conf"
   install -Dm644 "swayfx-$pkgver/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Show, compare or restore the SwayX default configuration files.
+# Show, compare or restore the archelinux Sway default configuration files.
 # The defaults are suggestions: your files in ~/.config always win.
 set -eu
 

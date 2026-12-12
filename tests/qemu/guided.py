@@ -18,6 +18,8 @@ shutil.copyfile(Path(__file__).with_name('guided-live.sh'), share / 'install.sh'
 if local_repo := os.environ.get('ARCHE_TEST_LOCAL_REPO'):
     # Test-only: install packages built from this checkout before they are published.
     shutil.copytree(local_repo, share / 'localrepo')
+    for kind in ("db", "files"):  # The guest names this repository arche-local.
+        (share / "localrepo" / f"arche-local.{kind}").symlink_to(f"arche.{kind}.tar.zst")
 desktop = os.environ.get('ARCHE_TEST_DESKTOP')
 if desktop:
     # Test another desktop choice from the installer's Desktop menu (niri, hyprland, sway).

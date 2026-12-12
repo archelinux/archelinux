@@ -463,6 +463,27 @@ for size in ((80, 25), (160, 50)):
     assert 'Installer language' in screen and 'rchinstall' not in screen and 'minimal, transparent' not in screen
 print('Status line, key line and wording passed at 80x25 and 160x50')
 
+
+async def render_long_input():
+    from textual.widgets import Input
+
+    shown = GlobalMenu(ArchConfig.from_config({}, Arguments()), MirrorListHandler(offline=True), False, title='archelinux')
+    app = TApp.app = _AppInstance(shown)
+    async with app.run_test(size=(80, 25)) as pilot:
+        await pilot.pause(0.5)
+        await pilot.press('down', 'enter')
+        await pilot.pause(0.5)
+        app.screen.query_one(Input).value = 'vless://' + 'x' * 220
+        await pilot.pause(0.5)
+        text = '\n'.join(strip.text for strip in app.screen._compositor.render_strips())
+        app.exit(None)
+    return text
+
+
+# A share link is longer than the field: what was typed stays visible, as dots, instead of a scrollbar.
+screen = asyncio.run(render_long_input())
+assert 'Takes a vless:// link' in screen and '\u2022' * 40 in screen, screen
+
 import io
 from contextlib import redirect_stdout
 from archinstall.lib import log as arche_log

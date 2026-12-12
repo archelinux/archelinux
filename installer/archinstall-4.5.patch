@@ -2063,7 +2063,7 @@ index f8a86e1..1a37170 100644
  
  	def on_mount(self) -> None:
  		_translate_bindings(self._merged_bindings, self._bindings)
-@@ -794,39 +1074,46 @@ class InputInfo:
+@@ -794,39 +1074,47 @@ class InputInfo:
  class InputScreen(BaseScreen[str]):
  	CSS = """
  	InputScreen {
@@ -2081,6 +2081,7 @@ index f8a86e1..1a37170 100644
 +
 +	.input-content Input {
 +		padding: 0;
++		scrollbar-size: 0 0;
  	}
  
  	.input-content {
@@ -2118,7 +2119,7 @@ index f8a86e1..1a37170 100644
  	}
  	"""
  
-@@ -857,6 +1144,7 @@ class InputScreen(BaseScreen[str]):
+@@ -857,6 +1145,7 @@ class InputScreen(BaseScreen[str]):
  
  	@override
  	def compose(self) -> ComposeResult:
@@ -2126,7 +2127,7 @@ index f8a86e1..1a37170 100644
  		yield Label(self._header, classes='header-text', id='header_text')
  
  		with Center(classes='container-wrapper'):
-@@ -872,7 +1160,7 @@ class InputScreen(BaseScreen[str]):
+@@ -872,7 +1161,7 @@ class InputScreen(BaseScreen[str]):
  				yield Label('', classes='input-failure', id='input-failure')
  				yield Label('', id='input-info')
  
@@ -2135,7 +2136,7 @@ index f8a86e1..1a37170 100644
  
  	def on_mount(self) -> None:
  		_translate_bindings(self._merged_bindings, self._bindings)
-@@ -915,8 +1203,8 @@ class InputScreen(BaseScreen[str]):
+@@ -915,8 +1204,8 @@ class InputScreen(BaseScreen[str]):
  
  class _DataTable(DataTable[ValueT]):
  	BINDINGS: ClassVar = [
@@ -2146,7 +2147,7 @@ index f8a86e1..1a37170 100644
  		Binding('j', 'cursor_down', 'Down', show=False),
  		Binding('k', 'cursor_up', 'Up', show=False),
  		Binding('space', 'select', 'Toggle', show=True),
-@@ -927,6 +1215,23 @@ class _DataTable(DataTable[ValueT]):
+@@ -927,6 +1216,23 @@ class _DataTable(DataTable[ValueT]):
  	def on_mount(self) -> None:
  		_translate_bindings(self._merged_bindings, self._bindings)
  
@@ -2170,7 +2171,7 @@ index f8a86e1..1a37170 100644
  
  class TableSelectionScreen(BaseScreen[ValueT]):
  	BINDINGS: ClassVar = [
-@@ -935,8 +1240,7 @@ class TableSelectionScreen(BaseScreen[ValueT]):
+@@ -935,8 +1241,7 @@ class TableSelectionScreen(BaseScreen[ValueT]):
  
  	CSS = """
  	TableSelectionScreen {
@@ -2180,7 +2181,7 @@ index f8a86e1..1a37170 100644
  	}
  
  	.content-container {
-@@ -944,14 +1248,15 @@ class TableSelectionScreen(BaseScreen[ValueT]):
+@@ -944,14 +1249,15 @@ class TableSelectionScreen(BaseScreen[ValueT]):
  		height: 1fr;
  		max-height: 100%;
  
@@ -2200,7 +2201,7 @@ index f8a86e1..1a37170 100644
  		width: 1fr;
  		height: 1fr;
  
-@@ -959,7 +1264,7 @@ class TableSelectionScreen(BaseScreen[ValueT]):
+@@ -959,7 +1265,7 @@ class TableSelectionScreen(BaseScreen[ValueT]):
  	}
  
  	.table-container ScrollableContainer {
@@ -2209,7 +2210,7 @@ index f8a86e1..1a37170 100644
  		height: auto;
  
  		background: transparent;
-@@ -975,11 +1280,6 @@ class TableSelectionScreen(BaseScreen[ValueT]):
+@@ -975,11 +1281,6 @@ class TableSelectionScreen(BaseScreen[ValueT]):
  		background: transparent;
  	}
  
@@ -2221,7 +2222,7 @@ index f8a86e1..1a37170 100644
  	LoadingIndicator {
  		height: auto;
  		padding-top: 2;
-@@ -1021,6 +1321,8 @@ class TableSelectionScreen(BaseScreen[ValueT]):
+@@ -1021,6 +1322,8 @@ class TableSelectionScreen(BaseScreen[ValueT]):
  
  	@override
  	def compose(self) -> ComposeResult:
@@ -2230,7 +2231,7 @@ index f8a86e1..1a37170 100644
  		if self._header:
  			yield Label(self._header, classes='header-text', id='header_text')
  
-@@ -1029,7 +1331,7 @@ class TableSelectionScreen(BaseScreen[ValueT]):
+@@ -1029,7 +1332,7 @@ class TableSelectionScreen(BaseScreen[ValueT]):
  				with Center():
  					yield Label(self._loading_header, classes='header', id='loading_header')
  
@@ -2239,7 +2240,7 @@ index f8a86e1..1a37170 100644
  
  			if self._preview_location is None:
  				with Center():
-@@ -1044,7 +1346,7 @@ class TableSelectionScreen(BaseScreen[ValueT]):
+@@ -1044,7 +1347,7 @@ class TableSelectionScreen(BaseScreen[ValueT]):
  						yield Label(self._preview_header, classes='preview-header', id='preview-header')
  					yield ScrollableContainer(Label('', id='preview_content', markup=False))
  
@@ -2248,7 +2249,7 @@ index f8a86e1..1a37170 100644
  
  	def on_mount(self) -> None:
  		_translate_bindings(self._merged_bindings, self._bindings)
-@@ -1193,102 +1495,273 @@ class _AppInstance(App[ValueT]):
+@@ -1193,102 +1496,273 @@ class _AppInstance(App[ValueT]):
  	ENABLE_COMMAND_PALETTE = False
  
  	BINDINGS: ClassVar = [
@@ -2559,7 +2560,7 @@ index f8a86e1..1a37170 100644
  		self._main = main
  
  	@override
-@@ -1298,6 +1771,13 @@ class _AppInstance(App[ValueT]):
+@@ -1298,6 +1772,13 @@ class _AppInstance(App[ValueT]):
  		translation_handler.restore_console_font()
  		await super()._on_exit_app()
  

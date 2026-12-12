@@ -1,0 +1,43 @@
+# Maintainer: archelinux maintainers
+# Built from the upstream release tag. No geoip/geosite data: Arche routes
+# everything through one server and never needs country or domain lists.
+pkgname=xray
+pkgver=26.11.9
+pkgrel=1
+pkgdesc='Xray-core proxy platform (VLESS, REALITY, TUN), without geo data'
+arch=('x86_64')
+url='https://github.com/XTLS/Xray-core'
+license=('MPL-2.0')
+depends=('glibc')
+makedepends=('go')
+conflicts=('xray-bin' 'xray-git')
+options=('!debug')
+source=('xray-26.11.9.tar.gz::https://codeload.github.com/XTLS/Xray-core/tar.gz/refs/tags/v26.11.9' 'sysusers.conf')
+sha256sums=('d5a47bed1b85e1cdfe3cb2f88a02e2db7144f0f8bee541d20b84fafa8fdf6c8d' '6b447f74130716066fb2f79823900aff3893eb14ec379929437cf29ae3778deb')
+
+prepare() {
+  cd "Xray-core-$pkgver"
+  # Module hashes are pinned by go.sum; never fetch a newer toolchain.
+  export GOTOOLCHAIN=local GOFLAGS='-mod=readonly -modcacherw'
+  go mod download
+}
+
+build() {
+  cd "Xray-core-$pkgver"
+  export GOTOOLCHAIN=local
+  export CGO_CPPFLAGS="$CPPFLAGS" CGO_CFLAGS="$CFLAGS" CGO_CXXFLAGS="$CXXFLAGS" CGO_LDFLAGS="$LDFLAGS"
+  export GOFLAGS='-buildmode=pie -trimpath -mod=readonly -modcacherw'
+  go build -o xray -ldflags "-linkmode=external -buildid= -X github.com/xtls/xray-core/core.build=arche-$pkgrel" ./main
+}
+
+check() {
+  cd "Xray-core-$pkgver"
+  ./xray version | grep -q "Xray $pkgver"
+}
+
+package() {
+  cd "Xray-core-$pkgver"
+  install -Dm755 xray "$pkgdir/usr/bin/xray"
+  install -Dm644 "$srcdir/sysusers.conf" "$pkgdir/usr/lib/sysusers.d/xray.conf"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

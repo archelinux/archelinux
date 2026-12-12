@@ -554,7 +554,7 @@ test "$(cat /proc/sys/net/ipv4/conf/all/arp_ignore)" = 0
 
 CONTROL = r'''
 # Without the tunnel all of this works and leaves the machine, so the probes themselves do what they should.
-curl -fsS --max-time 30 -o /dev/null https://archlinux.org/
+curl -4 -fsS --max-time 30 --retry 4 --retry-all-errors -o /dev/null https://archlinux.org/
 getent ahostsv4 example.net
 $connect $server $port
 $connect $server $port $nic

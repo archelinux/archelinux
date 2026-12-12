@@ -272,21 +272,6 @@ def live_tunnel():
 TUNNEL = live_tunnel()
 
 
-def keep_wifi(wpa=Path('/etc/wpa_supplicant/wpa_supplicant.conf'), iwd=Path('/var/lib/iwd')):
-    """The installer joins Wi-Fi with wpa_supplicant, which the tunnel stops. iwd joins the same networks again,
-    with a random address, and the new system gets them with iwd's other networks."""
-    for network in re.findall(r'^network=\{\n(.*?)^\}', wpa.read_text() if wpa.is_file() else '', re.M | re.S):
-        fields = dict(re.findall(r'^\s*(ssid|psk)="(.*)"$', network, re.M))
-        if len(fields) < 2:
-            continue
-        ssid, passphrase = fields['ssid'], fields['psk'].replace('\\', '\\\\')
-        path = iwd / ((ssid if re.fullmatch(r'[A-Za-z0-9_ -]+', ssid) else '=' + ssid.encode().hex()) + '.psk')
-        if not path.exists():
-            iwd.mkdir(mode=0o700, parents=True, exist_ok=True)
-            path.touch(mode=0o600)
-            path.write_text('[Security]\nPassphrase=' + re.sub('^ ', r'\\s', passphrase) + '\n')
-
-
 def check_tunnel_link(link):
     """The reason why a link is refused. An empty field means no tunnel."""
     if not link.strip():
@@ -297,7 +282,6 @@ def check_tunnel_link(link):
 
 def start_live_tunnel(link):
     """Turn on the kill switch and the tunnel in the live system; returns what went wrong."""
-    keep_wifi()
     started = tunnel_command('set', '-', link=link)
     if started.returncode:
         return 'The tunnel did not start. ' + tunnel_error(started)

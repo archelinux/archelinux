@@ -625,8 +625,6 @@ def command_set(args):
     was_running = {unit: active(unit) for unit in NETWORK_SERVICES}
     others = [unit for unit in OTHER_MANAGERS if active(unit)]
     run('systemctl', 'stop', 'arche-tunnel.service', *NETWORK_SERVICES, *others, check=False)
-    # Also the ones started without a service, such as the installer's Wi-Fi step, but not those in containers.
-    run('pkill', '--ns', str(os.getpid()), '-x', 'wpa_supplicant|dhcpcd|dhclient', check=False)
     reset_interfaces()
     run('systemctl', 'daemon-reload')
     # Containers get the limits in containers.conf from the service that starts them.

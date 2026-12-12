@@ -7,14 +7,14 @@ arch=('any')
 url='https://github.com/archelinux/archelinux'
 license=('GPL-3.0-only')
 # The exact build with tun-persistent.patch: another one could not use xray0.
-depends=('xray=26.11.9-2' 'nftables' 'iproute2' 'procps-ng' 'python' 'systemd')
+depends=('xray=26.11.9-2' 'nftables' 'iproute2' 'python' 'systemd')
 optdepends=('iwd: Wi-Fi with a random MAC address at every start')
 source=('arche-tunnel' 'arche-kill-switch.service' 'arche-tunnel.service' 'requires-kill-switch.conf'
         'nftables.service.conf' '00-arche-tunnel-ether.link' '00-arche-tunnel-ether.network'
         '00-arche-tunnel-wlan.network' '00-arche-tunnel-xray0.netdev' '00-arche-tunnel-xray0.network' 'resolved.conf' 'timesyncd.conf'
         'sysctl.conf' 'iwd-main.conf' 'iwd.service.conf' 'nftables.nft' 'containers.conf' 'other-managers.conf' 'arche-tunnel-remove.hook'
         'arche-tunnel-upgrade.hook' 'tunnel.md')
-sha256sums=('d6448fec133d07b605a5659fdca64d3e4151abceaae96d2285546f2bb7878d1b' '949f58a1cd832e3cf3700fe98a708db06646d3cb53169f4c810628871eb0f46e'
+sha256sums=('7d1ee54c2c646a11993298457e24c961a55ced5ad8a045d6342a80a9520dc32b' '949f58a1cd832e3cf3700fe98a708db06646d3cb53169f4c810628871eb0f46e'
             '39ac3a4b37f7013b13df74d11863c2d6cd6d941a4a2808671bd4a7daa5bba8e2' '8f8e5b00d38199423a583745e9261339a54af93e2270b3bb60d673d470ee72b1'
             '42b3729ba7ea7e340e906d3194d993621565b329a5d8bd14671f59652ffc1e17' '8bfdc8e1c5faa37f1d167775398499032a32fee0d74b6759bd61a525e7391ebb'
             '679b422e73e7be1e44d18513a5edafdd2973286a92c4e8c3cf07c9eccdbb9576' '0694546c6813bec2123207f5fae58058f4a00183fe885db318b77c85f083e553'
@@ -24,7 +24,7 @@ sha256sums=('d6448fec133d07b605a5659fdca64d3e4151abceaae96d2285546f2bb7878d1b' '
             'df3bca8a65e092b629da7582e3da6e15ab008831a14add782e7be98d4e008180' '22d10cfdd04e1130b73fabb2cfb3f6e2c8fc151551ee8b8508e3d7635f325e44'
             'fdfabf14e1cba8689b63f1326917d98d7bb08657901594a94a4fc484b321ded4' '976331c8314fcd890737b3941db86a9ed6d4f1df4f4138d98cd6ce36074d3b68'
             '06eefb026163f0f9c70e0db9085b0234efe2bb69e1f751f7236593bd3f6722e6' 'cfa24355c885662868d8f51b069168b04918602b64c1bf3bccb55648b6492dd4'
-            'bd1d003a3acc70eda284b23b01943f3657b1186b5888b09e90a332f30ce6410f')
+            '4bf47e208214a626a9ba6c664e0d03576bcb8626e7944994bab233b350847a0e')
 
 package() {
   local units="$pkgdir/usr/lib/systemd/system" unit

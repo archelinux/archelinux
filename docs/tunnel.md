@@ -8,9 +8,9 @@ The optional tunnel sends every connection from this computer, its containers an
 
 You need a `vless://` share link for a VLESS server with REALITY over TCP and `flow=xtls-rprx-vision`, whose address is an IPv4 address. Other link types are refused. That includes links that name the server by a domain name, because looking up the name would send it to the local network's DNS in clear text.
 
-**While installing:** open **Tunnel** in the installer and paste the link. The live system switches to the tunnel immediately and stays on it until it shuts down, so the installation downloads go through the server. The installed system then uses the tunnel from its first boot.
+**While installing:** open **Tunnel** in the installer and enter the link. The live system switches to the tunnel immediately and stays on it until it shuts down, so the installation downloads go through the server. The installed system then uses the tunnel from its first boot.
 
-Until you paste the link, the live system uses the network directly. The local network and the internet provider can see:
+Until you enter the link, the live system uses the network directly. The local network and the internet provider can see:
 
 - the network card's factory MAC address and the host name `archelinux`, in DHCP requests and local name announcements (LLMNR)
 - on networks with IPv6, an address that contains the factory MAC address. Every server that the live system contacts over IPv6 sees it too
@@ -18,11 +18,9 @@ Until you paste the link, the live system uses the network directly. The local n
 
 So they can tell that an Arch-based system is being installed on this computer, and when. From the Tunnel step on, the network card has a random MAC address and the mirror traffic goes through the server. The network can still connect the two, because the new address appears on the same cable or access point.
 
-If you join Wi-Fi in the installer, that happens before the Tunnel step too, with the factory MAC address. The Tunnel step then joins the same network again with a random one.
-
 To reveal none of this, turn the tunnel on before the first connection:
 
-1. Start the live system with the network cable unplugged. The installer can't continue without a connection. If it offers to join Wi-Fi, choose **No**. It closes and leaves you at a command prompt.
+1. Start the live system with the network cable unplugged. The installer needs a connection, so it closes and leaves you at a command prompt. If it offers to join Wi-Fi, choose **No**.
 2. Run `arche-tunnel set` and enter the link. The console has no clipboard, so you can also keep the link in a file on a USB drive: `mount --mkdir /dev/sdX1 /run/usb`, then `arche-tunnel set /run/usb/link.txt`.
 3. Plug the cable in, or join Wi-Fi with `iwctl station wlan0 connect "NETWORK NAME"`.
 4. Run `arche-tunnel test --wait 60`. When it says that it is connected, run `arche-install`. The installer shows the tunnel as on and gives the new system the same one.

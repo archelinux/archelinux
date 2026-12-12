@@ -6,6 +6,7 @@
   arche-tunnel status          show whether the kill switch and the tunnel are active
   arche-tunnel test            check that names resolve and connections work
   arche-tunnel off             remove the tunnel and kill switch, restore normal networking
+  arche-tunnel apply [--boot]  regenerate and load the kill switch (used at boot and by pacman)
 
 The link is read from standard input, from a file, or from a hidden prompt. It
 is never accepted as an argument: arguments are visible to every user in the
@@ -26,6 +27,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 
 TUN = 'xray0'
 TUN_NETWORK = ipaddress.IPv4Network('198.18.0.0/30')
@@ -436,28 +438,74 @@ def nft_check(text):
         raise SystemExit('arche-tunnel: the generated kill switch does not load:\n' + result.stderr)
 
 
+def uids(root):
+    return account_id(root, 'passwd', 'xray'), account_id(root, 'passwd', 'systemd-network')
+
+
 def configure(root, server):
-    """Write the configuration and turn on every managed file under root."""
+    """Write the configuration and turn on every managed file under root.
+
+    Files that already have the right content are left alone. Returns True
+    when the Xray configuration changed."""
     for path, target in MANAGED_LINKS.items():
         if not (root / target.relative_to('/')).exists():
             raise SystemExit(f'arche-tunnel: {target} is missing; reinstall arche-tunnel.')
-    xray_uid = account_id(root, 'passwd', 'xray')
+    xray_uid, network_uid = uids(root)
     xray_gid = account_id(root, 'group', 'xray')
-    network_uid = account_id(root, 'passwd', 'systemd-network')
     rules = kill_switch(server, xray_uid, network_uid)
     if os.geteuid() == 0:
         nft_check(rules)
+    config = json.dumps(xray_config(server), indent=2) + '\n'
     make_dir(root / KILL_SWITCH.parent, 0o700)
-    write_file(root / KILL_SWITCH, rules, 0o600)
+    if _read(root / KILL_SWITCH) != rules:
+        write_file(root / KILL_SWITCH, rules, 0o600)
     make_dir(root / XRAY_CONFIG.parent, 0o750, 0, xray_gid)
-    write_file(root / XRAY_CONFIG, json.dumps(xray_config(server), indent=2) + '\n', 0o640, 0, xray_gid)
+    changed = _read(root / XRAY_CONFIG) != config
+    if changed:
+        write_file(root / XRAY_CONFIG, config, 0o640, 0, xray_gid)
     for path, target in MANAGED_LINKS.items():
-        symlink(root / path, target)
+        if not (root / path).is_symlink() or os.readlink(root / path) != str(target):
+            symlink(root / path, target)
+    return changed
+
+
+def _read(path):
+    try:
+        return path.read_text()
+    except (OSError, UnicodeDecodeError):
+        return None
 
 
 def unconfigure(root):
     for path in [*MANAGED_LINKS, XRAY_CONFIG, KILL_SWITCH]:
         (root / path).unlink(missing_ok=True)
+    try:
+        (root / KILL_SWITCH.parent).rmdir()
+    except FileNotFoundError:
+        pass
+
+
+def configured(root):
+    """Whether any trace of a tunnel configuration is there. Then the kill
+    switch must load, and the network services do not start without it."""
+    return any((root / path).exists() or (root / path).is_symlink()
+               for path in (KILL_SWITCH.parent, XRAY_CONFIG, *MANAGED_LINKS))
+
+
+def stored_server(root):
+    """The server from /etc/xray/arche.json, validated like a new share link."""
+    outbound = json.loads((root / XRAY_CONFIG).read_text())['outbounds'][0]
+    settings, reality = outbound['settings'], outbound['streamSettings']['realitySettings']
+    query = {'type': 'tcp', 'security': 'reality', 'flow': settings['flow'], 'sni': reality['serverName'],
+             'fp': reality['fingerprint'], 'pbk': reality['password'], 'sid': reality['shortId'],
+             'spx': reality['spiderX']}
+    if 'mldsa65Verify' in reality:
+        query['pqv'] = reality['mldsa65Verify']
+    if any(not isinstance(value, str) for value in query.values()) or not isinstance(settings['id'], str):
+        raise LinkError('The stored configuration is malformed.')
+    text = (f'vless://{settings["id"]}@{settings["address"]}:{settings["port"]}?'
+            + '&'.join(f'{key}={urllib.parse.quote(value, safe="")}' for key, value in query.items()))
+    return parse_link(text)
 
 
 def require_root():
@@ -480,26 +528,36 @@ def command_set(args):
         print(f'Tunnel configured for {summary(server)}. It starts with the kill switch at the next boot.')
         return
     configure(root, server)
-    # The kill switch goes first, before anything else changes, and on its own.
-    run('nft', '-f', str(root / KILL_SWITCH))
+    # The kill switch goes first, before anything else changes. It starts
+    # without DHCP: network services still running with their old settings
+    # could otherwise renew a lease with the host name, from the new address.
+    load_rules(kill_switch(server, *uids(root), dhcp=False))
     run('/usr/lib/systemd/systemd-sysctl', str(root / 'etc/sysctl.d/99-arche-tunnel.conf'))
-    randomize_ethernet()
+    was_running = {unit: active(unit) for unit in NETWORK_SERVICES}
+    run('systemctl', 'stop', 'arche-tunnel.service', *NETWORK_SERVICES, check=False)
+    reset_interfaces()
     run('systemctl', 'daemon-reload')
-    # Restarting the kill switch restarts the running network services that
-    # require it (networkd, resolved, timesyncd, iwd) with the new settings.
+    # Loads the complete kill switch from the files just written.
     run('systemctl', 'restart', 'arche-kill-switch.service')
-    for unit in ('systemd-networkd.service', 'systemd-resolved.service'):
-        run('systemctl', 'start', unit)
+    for unit in NETWORK_SERVICES:
+        if was_running[unit] or unit in ('systemd-networkd.service', 'systemd-resolved.service'):
+            run('systemctl', 'start', unit)
     run('systemctl', 'restart', 'arche-tunnel.service')
     print(f'Tunnel on: all traffic goes to {summary(server)}.')
     print('The kill switch is active. Check with: arche-tunnel status')
 
 
-def randomize_ethernet():
-    """Give wired interfaces that use their factory address a random one now.
+def load_rules(text):
+    result = subprocess.run(['nft', '-f', '-'], input=text, capture_output=True, text=True, check=False)
+    if result.returncode:
+        raise SystemExit('arche-tunnel: the kill switch did not load:\n' + result.stderr)
 
-    At boot the .link file does this before the interface comes up. Wi-Fi gets
-    a new address when iwd restarts."""
+
+def reset_interfaces():
+    """Take the physical interfaces down and drop their addresses, so nothing
+    links the address they had to the one they get next. Wired interfaces that
+    use their factory address get a random one now; at boot the .link file
+    does that. Wi-Fi gets a new address when iwd starts."""
     for device in sorted(Path('/sys/class/net').iterdir()):
         try:
             physical = (device / 'device').exists()
@@ -508,15 +566,80 @@ def randomize_ethernet():
             assigned = (device / 'addr_assign_type').read_text().strip()
         except OSError:
             continue
-        if not physical or wireless or not ethernet:
+        if not physical or not ethernet:
+            continue
+        run('ip', 'link', 'set', 'dev', device.name, 'down')
+        run('ip', 'address', 'flush', 'dev', device.name)
+        if wireless:
             continue
         # ip shows permaddr only while the address differs from the factory one.
         link = run('ip', '-j', 'link', 'show', 'dev', device.name, quiet=True).stdout
         if assigned != '1' and 'permaddr' not in json.loads(link)[0]:
             address = bytearray(os.urandom(6))
             address[0] = (address[0] & 0xfc) | 0x02  # unicast, locally administered
-            run('ip', 'link', 'set', 'dev', device.name, 'down')
             run('ip', 'link', 'set', 'dev', device.name, 'address', ':'.join(f'{byte:02x}' for byte in address))
+
+
+def in_chroot():
+    """True in a chroot such as the installer's, where the live rules belong to another system."""
+    try:
+        outer, inner = os.stat('/proc/1/root/'), os.stat('/')
+    except OSError:
+        return True
+    return (outer.st_dev, outer.st_ino) != (inner.st_dev, inner.st_ino)
+
+
+def command_apply(args):
+    """Regenerate the kill switch and the Xray configuration from
+    /etc/xray/arche.json and load the kill switch.
+
+    At boot (--boot) any failure loads rules that block everything but
+    loopback and exits non-zero, so the network services do not start. After
+    a package upgrade it updates the files, and the live rules when they are
+    loaded."""
+    require_root()
+    root = Path('/')
+    if not configured(root):
+        return 0
+    try:
+        changed = configure(root, stored_server(root))
+    except (OSError, ValueError, KeyError, IndexError, TypeError, SystemExit) as error:
+        print(f'arche-tunnel: the tunnel configuration is damaged ({type(error).__name__}); '
+              'blocking all network traffic. Run "arche-tunnel set" again or "arche-tunnel off".', file=sys.stderr)
+        if args.boot:
+            try:
+                xray_uid, network_uid = uids(root)
+            except SystemExit:
+                xray_uid = network_uid = 0
+            load_rules(kill_switch(None, xray_uid, network_uid))
+        return 1
+    if args.boot:
+        run('nft', '-f', str(root / KILL_SWITCH))
+    elif not in_chroot() and ('inet', TABLE) in loaded_tables():
+        run('nft', '-f', str(root / KILL_SWITCH))
+        if changed:
+            run('systemctl', 'try-restart', 'arche-tunnel.service', check=False)
+    return 0
+
+
+def command_guard(args):
+    """ExecStartPre of the network services: refuse to start while a tunnel is
+    configured and the kill switch is not loaded."""
+    if configured(Path('/')) and not kill_switch_state(None):
+        print('arche-tunnel: a tunnel is configured but the kill switch is not loaded; not starting. '
+              'Run "systemctl restart arche-kill-switch".', file=sys.stderr)
+        return 1
+    return 0
+
+
+def command_removal_check(args):
+    """pacman hook before arche-tunnel or xray is removed."""
+    if configured(Path('/')):
+        print('arche-tunnel: the tunnel is on. Removing the package now would leave the network '
+              'configured for a tunnel that no longer exists, without a kill switch. '
+              'Run "arche-tunnel off" first.', file=sys.stderr)
+        return 1
+    return 0
 
 
 def command_off(args):
@@ -593,7 +716,7 @@ def command_status(args):
     server = configured_server(root)
     files = [path for path in [*MANAGED_LINKS, XRAY_CONFIG, KILL_SWITCH] if not (root / path).exists()]
     tables = loaded_tables() & {(family, TABLE) for family in FAMILIES}
-    if not server and not (root / KILL_SWITCH).exists() and not tables:
+    if not configured(root) and not tables:
         print('Kill switch: OFF. The tunnel is not configured; traffic goes out directly.')
         return 3
     guarded = kill_switch_state(server)
@@ -615,7 +738,8 @@ def command_status(args):
         print(f'Warning:     {", ".join(others)} running; they can send packets that bypass the kill switch.')
     rules = Path('/etc/nftables.conf')
     if rules.exists() and re.search(r'^\s*flush\s+ruleset', rules.read_text(), re.M):
-        print('Warning:     /etc/nftables.conf flushes all tables; starting nftables.service briefly removes the kill switch.')
+        print('Warning:     /etc/nftables.conf flushes all tables. nftables.service reloads the kill switch in the same '
+              'transaction, but "nft -f /etc/nftables.conf" by hand removes it.')
     if not guarded or files:
         return 2
     return 0 if tunnel else 1
@@ -665,9 +789,15 @@ def main(argv=None):
     commands.add_parser('status')
     test = commands.add_parser('test')
     test.add_argument('--wait', type=int, default=0, help='keep trying for this many seconds')
+    # Used by the kill switch unit, the network services and pacman hooks.
+    apply = commands.add_parser('apply')
+    apply.add_argument('--boot', action='store_true')
+    commands.add_parser('guard')
+    commands.add_parser('removal-check')
     args = parser.parse_args(argv)
-    handler = {'set': command_set, 'check': command_check, 'off': command_off,
-               'status': command_status, 'test': command_test}[args.command]
+    handler = {'set': command_set, 'check': command_check, 'off': command_off, 'status': command_status,
+               'test': command_test, 'apply': command_apply, 'guard': command_guard,
+               'removal-check': command_removal_check}[args.command]
     try:
         return handler(args) or 0
     except LinkError as error:

@@ -242,24 +242,41 @@ def words(values):
 
 kill = ini('arche-kill-switch.service')
 assert kill['Unit']['DefaultDependencies'] == ['no']
-assert kill['Unit']['ConditionPathExists'] == ['/etc/arche-tunnel/kill-switch.nft']
-assert {'network-pre.target', 'systemd-networkd.service', 'iwd.service', 'systemd-resolved.service',
+# No condition: a skipped unit satisfies Requires= and the network services would start without rules.
+assert not [key for key in kill['Unit'] if key.startswith(('Condition', 'Assert'))]
+assert {'network-pre.target', 'sysinit.target', 'systemd-networkd.service', 'iwd.service', 'systemd-resolved.service',
         'systemd-timesyncd.service'} <= words(kill['Unit']['Before'])
+# Ordered against nothing that runs after sysinit.target, such as nftables.service: no ordering cycle.
+assert kill['Unit']['After'] == ['local-fs.target']
 assert 'network-pre.target' in words(kill['Unit']['Wants'])
 assert 'PartOf' not in kill['Unit'] and 'ExecStop' not in kill['Service'] and 'ExecStopPost' not in kill['Service']
 assert kill['Service']['Type'] == ['oneshot'] and kill['Service']['RemainAfterExit'] == ['yes']
-assert kill['Service']['ExecStart'] == ['/usr/bin/nft -f /etc/arche-tunnel/kill-switch.nft']
+assert kill['Service']['ExecStart'] == kill['Service']['ExecReload'] == ['/usr/bin/arche-tunnel apply --boot']
 assert kill['Install']['WantedBy'] == ['sysinit.target']
-requires = ini('requires-kill-switch.conf')['Unit']
-assert requires == {'Requires': ['arche-kill-switch.service'], 'After': ['arche-kill-switch.service']}
+requires = ini('requires-kill-switch.conf')
+assert requires['Unit'] == {'Requires': ['arche-kill-switch.service'], 'After': ['arche-kill-switch.service']}
+assert requires['Service'] == {'ExecStartPre': ['+/usr/bin/arche-tunnel guard']}
 pkgbuild = (PACKAGE / 'PKGBUILD').read_text()
 assert 'for unit in systemd-networkd iwd systemd-resolved systemd-timesyncd; do' in pkgbuild
 assert '"$units/$unit.service.d/arche-kill-switch.conf"' in pkgbuild
 assert 'ln -s ../arche-kill-switch.service "$units/sysinit.target.wants/arche-kill-switch.service"' in pkgbuild
 nftables = ini('nftables.service.conf')
-assert nftables['Unit']['Before'] == ['arche-kill-switch.service']
-for key in ('ExecStartPost', 'ExecReload', 'ExecStopPost'):
-    assert nftables['Service'][key] == ["/bin/sh -c '[ ! -e /etc/arche-tunnel/kill-switch.nft ] || exec /usr/bin/nft -f /etc/arche-tunnel/kill-switch.nft'"]
+assert 'Unit' not in nftables, 'no ordering against the kill switch'
+combined = ("/bin/sh -c 'if [ -e /etc/arche-tunnel ]; then exec /usr/bin/nft -f /usr/lib/arche-tunnel/nftables.nft; "
+            "else exec /usr/bin/nft -f /etc/nftables.conf; fi'")
+assert nftables['Service'] == {
+    'ExecStart': ['', combined], 'ExecReload': [combined],
+    'ExecStopPost': ["/bin/sh -c '[ ! -e /etc/arche-tunnel ] || exec /usr/bin/nft -f /etc/arche-tunnel/kill-switch.nft'"]}
+assert [line for line in (PACKAGE / 'nftables.nft').read_text().splitlines() if not line.startswith('#')] == [
+    'include "/etc/nftables.conf"', 'include "/etc/arche-tunnel/kill-switch.nft"']
+assert 'nftables.nft -t "$pkgdir/usr/lib/arche-tunnel"' in pkgbuild
+remove_hook, upgrade_hook = ini('arche-tunnel-remove.hook'), ini('arche-tunnel-upgrade.hook')
+assert remove_hook['Trigger'] == {'Operation': ['Remove'], 'Type': ['Package'], 'Target': ['arche-tunnel', 'xray']}
+assert remove_hook['Action']['When'] == ['PreTransaction'] and 'AbortOnFail' in remove_hook['Action']
+assert remove_hook['Action']['Exec'] == ['/usr/bin/arche-tunnel removal-check']
+assert upgrade_hook['Trigger'] == {'Operation': ['Upgrade'], 'Type': ['Package'], 'Target': ['arche-tunnel', 'xray']}
+assert upgrade_hook['Action']['When'] == ['PostTransaction'] and upgrade_hook['Action']['Exec'] == ['/usr/bin/arche-tunnel apply']
+assert 'arche-tunnel-remove.hook arche-tunnel-upgrade.hook -t "$pkgdir/usr/share/libalpm/hooks"' in pkgbuild
 
 service = ini('arche-tunnel.service')
 assert service['Unit']['Requires'] == ['arche-kill-switch.service'] and service['Unit']['After'] == ['arche-kill-switch.service']
@@ -368,14 +385,92 @@ with tempfile.TemporaryDirectory() as directory:
     assert code == 0 and '198.51.100.9' in rules_file.read_text() and '203.0.113.7' not in rules_file.read_text()
     code, out, err = run_cli('set', '--root', directory, '-', stdin=link(type='ws'))
     assert code == 2 and '198.51.100.9' in rules_file.read_text(), 'an invalid link changes nothing'
+    # The stored configuration gives back the same server, validated like a link.
+    second = tunnel.parse_link(BASE.replace('203.0.113.7', '198.51.100.9'))
+    assert tunnel.stored_server(root) == second
+    rich = tunnel.parse_link(f'vless://{UUID}@198.51.100.9:8443?security=reality&sni=www.example.com&fp=ios'
+                             f'&pbk={PBK}&sid=0123abcd&spx=%2Fsearch%3Fq%3D1%26a%3Db&flow=xtls-rprx-vision&pqv={PQV}')
+    with patch('os.geteuid', return_value=1):
+        tunnel.configure(root, rich)
+    assert tunnel.stored_server(root) == rich
+    tunnel.configure(root, second)
+    # Regenerating unchanged settings writes nothing.
+    before = {path: path.stat().st_mtime_ns for path in (config_file, rules_file)}
+    assert tunnel.configure(root, second) is False
+    assert before == {path: path.stat().st_mtime_ns for path in (config_file, rules_file)}
+    # A stored configuration that was edited to something a link could not say is refused.
+    original = config_file.read_text()
+    for edit in (lambda c: c['outbounds'][0]['settings'].update(address='vpn.example.com'),
+                 lambda c: c['outbounds'][0]['streamSettings']['realitySettings'].update(fingerprint='random'),
+                 lambda c: c['outbounds'][0]['settings'].update(flow=''),
+                 lambda c: c['outbounds'][0]['settings'].update(id=['x']),
+                 lambda c: c['outbounds'].reverse()):
+        damaged = json.loads(original)
+        edit(damaged)
+        config_file.write_text(json.dumps(damaged))
+        try:
+            tunnel.stored_server(root)
+            raise AssertionError(damaged)
+        except (tunnel.LinkError, KeyError, ValueError, TypeError):
+            pass
+    config_file.write_text('{')
+    try:
+        tunnel.stored_server(root)
+        raise AssertionError('truncated JSON accepted')
+    except ValueError:
+        pass
+    config_file.write_text(original)
+    assert tunnel.configured(root)
     code, out, err = run_cli('off', '--root', directory)
     assert code == 0
-    for path in [*tunnel.MANAGED_LINKS, tunnel.XRAY_CONFIG, tunnel.KILL_SWITCH]:
+    for path in [*tunnel.MANAGED_LINKS, tunnel.XRAY_CONFIG, tunnel.KILL_SWITCH, tunnel.KILL_SWITCH.parent]:
         assert not (root / path).exists() and not (root / path).is_symlink(), path
+    assert not tunnel.configured(root)
+    # Any single trace of a configuration counts, including a dangling link.
+    for path in (tunnel.XRAY_CONFIG, 'etc/systemd/network/00-arche-tunnel-xray0.network', tunnel.KILL_SWITCH.parent):
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).symlink_to('/nonexistent')
+        assert tunnel.configured(root), path
+        (root / path).unlink()
     # A missing packaged file stops "set" before anything is written.
     (root / 'usr/lib/arche-tunnel/sysctl.conf').unlink()
     code, out, err = run_cli('set', '--root', directory, '-', stdin=BASE)
     assert code and not config_file.exists() and not rules_file.exists()
+
+# Boot: a damaged configuration loads rules that block everything and fails the
+# unit, so the network services do not start; a good one is regenerated and loaded.
+loaded, commands = [], []
+with patch.object(tunnel, 'require_root'), patch.object(tunnel, 'configured', return_value=True), \
+        patch.object(tunnel, 'uids', return_value=(968, 976)), patch.object(tunnel, 'load_rules', loaded.append), \
+        patch.object(tunnel, 'run', side_effect=lambda *command, **kwargs: commands.append(command)), \
+        patch.object(tunnel, 'stored_server', side_effect=ValueError('bad json')):
+    assert run_cli('apply', '--boot')[0] == 1
+    assert loaded == [tunnel.kill_switch(None, 968, 976)] and not commands
+    loaded.clear()
+    assert run_cli('apply')[0] == 1 and not loaded, 'after an upgrade the loaded rules stay'
+with patch.object(tunnel, 'require_root'), patch.object(tunnel, 'configured', return_value=True), \
+        patch.object(tunnel, 'stored_server', return_value=server), patch.object(tunnel, 'configure', return_value=True) as configure, \
+        patch.object(tunnel, 'run', side_effect=lambda *command, **kwargs: commands.append(command)):
+    assert run_cli('apply', '--boot')[0] == 0
+    configure.assert_called_once_with(Path('/'), server)
+    assert commands == [('nft', '-f', '/etc/arche-tunnel/kill-switch.nft')]
+    commands.clear()
+    with patch.object(tunnel, 'in_chroot', return_value=True):
+        assert run_cli('apply')[0] == 0 and not commands, 'a chroot never touches the live rules'
+    with patch.object(tunnel, 'in_chroot', return_value=False), \
+            patch.object(tunnel, 'loaded_tables', return_value={('inet', 'arche_tunnel')}):
+        assert run_cli('apply')[0] == 0
+    assert commands == [('nft', '-f', '/etc/arche-tunnel/kill-switch.nft'), ('systemctl', 'try-restart', 'arche-tunnel.service')]
+with patch.object(tunnel, 'require_root'), patch.object(tunnel, 'configured', return_value=False), \
+        patch.object(tunnel, 'run') as run:
+    assert run_cli('apply', '--boot')[0] == 0 and not run.called, 'no tunnel: nothing loads'
+# The network services refuse to start while a tunnel is configured without the kill switch.
+for is_configured, state, expected in ((False, False, 0), (True, True, 0), (True, False, 1)):
+    with patch.object(tunnel, 'configured', return_value=is_configured), \
+            patch.object(tunnel, 'kill_switch_state', return_value=state):
+        assert run_cli('guard')[0] == expected
+        # And pacman does not remove the package while the tunnel is on.
+        assert run_cli('removal-check')[0] == int(is_configured)
 
 print('Tunnel share links, configuration, kill switch and units passed')
 sys.exit(0)

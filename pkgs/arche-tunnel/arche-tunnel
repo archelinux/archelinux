@@ -270,8 +270,8 @@ def _quoted(names):
 def kill_switch(server, xray_uid, network_uid, local=True):
     """nftables rules. nft -f applies the file as one transaction.
 
-    server None blocks everything but loopback. local False also blocks DHCP
-    and ARP, while the interfaces still have their old addresses and network
+    server None blocks everything but loopback. local False also blocks DHCP,
+    ARP and EAPOL, while the interfaces still have their old addresses and network
     services may run with other settings."""
     header = '\n'.join(f'table {family} {TABLE}\ndelete table {family} {TABLE}' for family in FAMILIES)
     if server:
@@ -286,7 +286,11 @@ def kill_switch(server, xray_uid, network_uid, local=True):
     else:
         output = egress = ''
     if server and local:
-        egress = f"\t\tmeta mark & {MARK} == {MARK} ether type arp accept\n" + egress
+        egress = ('\t\t# Wi-Fi authentication (EAPOL) from iwd, which runs as root. Not from containers: the user\n'
+                  '\t\t# only matches in this network namespace. A macvtap interface, which virtual machines use,\n'
+                  '\t\t# does send as root; the rule for virtual interfaces above drops EAPOL there.\n'
+                  '\t\tmeta skuid 0 ether type 0x888e accept\n'
+                  f"\t\tmeta mark & {MARK} == {MARK} ether type arp accept\n") + egress
         output += ('\t\t# DHCPv4 renewals from systemd-networkd.\n'
                    f'\t\tmeta nfproto ipv4 meta skuid {network_uid} udp sport 68 udp dport 67 meta mark set meta mark or {MARK} accept\n')
         egress += ('\t\t# DHCPv4 from systemd-networkd: renewals, and its first requests, which use a packet socket.\n'
@@ -351,10 +355,9 @@ table netdev {TABLE} {{
 	chain egress {{
 		type filter hook egress devices = {{ "*" }} priority filter; policy drop;
 		oifname "lo" accept
+		ether type 0x888e meta oifkind {_quoted(VIRTUAL_KINDS)} drop
 		meta oifkind {_quoted(VIRTUAL_KINDS)} accept
-		# Physical interfaces from here on: Wi-Fi authentication (EAPOL), then
-		# only what this machine's own stack marked.
-		ether type 0x888e accept
+		# Physical interfaces from here on, and only this machine's own traffic.
 {egress}	}}
 }}
 '''
@@ -549,7 +552,7 @@ def command_set(args):
         return
     configure(root, server)
     # The kill switch goes first, before anything else changes. It starts
-    # without DHCP and ARP: network services still running with their old
+    # without DHCP, ARP and EAPOL: network services still running with their old
     # settings could renew a lease with the host name, and nothing should tie
     # the old address to the new one.
     load_rules(kill_switch(server, *uids(root), local=False))

@@ -179,12 +179,15 @@ assert accepts(rules) == [
     # netdev egress on every interface: physical ones send only what this machine's stack marked.
     'oifname "lo" accept',
     f'meta oifkind {VIRTUAL} accept',
-    'ether type 0x888e accept',
+    # Wi-Fi authentication only from root in this network namespace, and not through a macvtap interface.
+    'meta skuid 0 ether type 0x888e accept',
     'meta mark & 0x10000000 == 0x10000000 ether type arp accept',
     'meta mark & 0x10000000 == 0x10000000 ip daddr 203.0.113.7 tcp dport 443 accept',
     'meta mark & 0x10000000 == 0x10000000 udp sport 68 udp dport 67 accept',
     'meta skuid 976 udp sport 68 udp dport 67 accept',
 ], accepts(rules)
+egress = rules.split('table netdev arche_tunnel {')[1]
+assert egress.index(f'ether type 0x888e meta oifkind {VIRTUAL} drop') < egress.index(f'meta oifkind {VIRTUAL} accept')
 hooks = r'type filter hook (\w+)(?: devices = \{ "\*" \})? priority filter; policy (\w+);'
 assert re.findall(hooks, rules) == [
     ('input', 'drop'), ('forward', 'drop'), ('output', 'drop'), ('forward', 'drop'), ('output', 'accept'), ('egress', 'drop')]
@@ -192,14 +195,15 @@ assert 'meta mark set meta mark or 0x10000000' in rules.split('table arp arche_t
 for family in tunnel.FAMILIES:
     assert rules.index(f'delete table {family} arche_tunnel') < rules.index(f'table {family} arche_tunnel {{')
 assert 'flush ruleset' not in rules and 'ip6' not in rules
-# Without DHCP and ARP (while "set" switches over), and with no server at all.
+# Without DHCP, ARP and EAPOL (while "set" switches over), and with no server at all.
 quiet = tunnel.kill_switch(server, 968, 976, local=False)
 assert [line for line in accepts(rules) if line not in accepts(quiet)] == [
     'meta nfproto ipv4 meta skuid 976 udp sport 68 udp dport 67 meta mark set meta mark or 0x10000000 accept',
-    'meta mark & 0x10000000 == 0x10000000 ether type arp accept',
+    'meta skuid 0 ether type 0x888e accept', 'meta mark & 0x10000000 == 0x10000000 ether type arp accept',
     'meta mark & 0x10000000 == 0x10000000 udp sport 68 udp dport 67 accept', 'meta skuid 976 udp sport 68 udp dport 67 accept']
 closed = tunnel.kill_switch(None, 968, 976)
 assert '203.0.113.7' not in closed and 'udp dport 67' not in closed and 'skuid' not in closed and 'ether type arp' not in closed
+assert accepts(closed) == [line for line in accepts(rules) if not re.search('sport 68|ether type|203.0.113.7', line)]
 assert re.findall(hooks, closed) == re.findall(hooks, rules)
 nft = shutil.which('nft')
 if nft:

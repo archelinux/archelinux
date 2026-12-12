@@ -10,7 +10,22 @@ You need a `vless://` share link for a VLESS server with REALITY over TCP and `f
 
 **While installing:** open **Tunnel** in the installer and paste the link. The live system switches to the tunnel immediately and stays on it until it shuts down, so the installation downloads go through the server. The installed system then uses the tunnel from its first boot.
 
-Until you paste the link, the live system uses the network directly. It requests an address by DHCP, syncs the clock and looks up names, and the network can see that an Arch-based live system is starting. To avoid that, boot with the network cable unplugged and connect Wi-Fi only after the Tunnel step. The live system does not join Wi-Fi by itself.
+Until you paste the link, the live system uses the network directly. The local network and the internet provider can see:
+
+- the network card's factory MAC address and the host name `archelinux`, in DHCP requests and local name announcements (LLMNR)
+- on networks with IPv6, an address that contains the factory MAC address. Every server that the live system contacts over IPv6 sees it too
+- name lookups for `geo.mirror.pkgbuild.com` and `0.arch.pool.ntp.org`, downloads of the package lists from an Arch mirror, a clock sync and a ping to 1.1.1.1
+
+So they can tell that an Arch-based system is being installed on this computer, and when. From the Tunnel step on, the network card has a random MAC address and the mirror traffic goes through the server. The network can still connect the two, because the new address appears on the same cable or access point.
+
+If you join Wi-Fi in the installer, that happens before the Tunnel step too, with the factory MAC address. The Tunnel step then joins the same network again with a random one.
+
+To reveal none of this, turn the tunnel on before the first connection:
+
+1. Start the live system with the network cable unplugged. The installer can't continue without a connection. If it offers to join Wi-Fi, choose **No**. It closes and leaves you at a command prompt.
+2. Run `arche-tunnel set` and enter the link. The console has no clipboard, so you can also keep the link in a file on a USB drive: `mount --mkdir /dev/sdX1 /run/usb`, then `arche-tunnel set /run/usb/link.txt`.
+3. Plug the cable in, or join Wi-Fi with `iwctl station wlan0 connect "NETWORK NAME"`.
+4. Run `arche-tunnel test --wait 60`. When it says that it is connected, run `arche-install`. The installer shows the tunnel as on and gives the new system the same one.
 
 **On an installed system:** install `arche-tunnel`, then pass the link on standard input or in a file. Never pass the link as an argument, because other users can see it in the process list and it stays in your shell history.
 
@@ -38,7 +53,7 @@ Before anything goes out directly, `off` closes all connections and gives every 
 - Ethernet gets a new random MAC address at every boot. iwd gives Wi-Fi a new, fully random MAC address each time it starts, which is normally once per boot. Within one boot, every Wi-Fi network you join sees the same address.
 - The clock syncs with time.cloudflare.com by IP address, through the tunnel.
 - Network files in `/etc/systemd/network` are overridden, so wired and wireless interfaces always use DHCP. `/etc/iwd/main.conf` is not read. Static addressing is not supported in tunnel mode, also if you chose manual addresses in the installer.
-- systemd-networkd and iwd run the network on every desktop. NetworkManager, which KDE Plasma, Cinnamon, COSMIC and Deepin bring along, does not start while the tunnel is on, and neither do dhcpcd, connman or wpa_supplicant. The network menus of these desktops and of GNOME don't work. Join Wi-Fi with `iwctl` in a terminal.
+- systemd-networkd and iwd run the network on every desktop. NetworkManager, which KDE Plasma, Cinnamon, COSMIC and Deepin bring along, does not start while the tunnel is on, and neither do dhcpcd, connman or wpa_supplicant. The network menus of these desktops and of GNOME don't work. Join Wi-Fi with `iwctl` in a terminal. Location services in GNOME, COSMIC and Budgie can send the names of nearby Wi-Fi networks to a location provider through the tunnel, which reveals where you are. Turn them off in the desktop's settings.
 - Xray runs as the `xray` user with no capabilities and logs nothing. The tunnel interface `xray0` is created for it by systemd-networkd.
 - The installer doesn't turn Bluetooth on when a tunnel is set. The server settings are stored in `/etc/xray/arche.json`, which only `root` and the `xray` group can read.
 

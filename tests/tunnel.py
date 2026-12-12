@@ -434,6 +434,15 @@ with tempfile.TemporaryDirectory() as directory:
     # The stored configuration gives back the same server, validated like a link.
     second = tunnel.parse_link(BASE.replace('203.0.113.7', '198.51.100.9'))
     assert tunnel.stored_server(root) == second
+    # The installer copies the tunnel of the live system to the new one.
+    with patch.object(tunnel, 'stored_server', return_value=server) as stored, patch('os.geteuid', return_value=0), \
+            patch.object(tunnel, 'nft_check'), patch('os.chown'):
+        assert run_cli('set', '--stored')[0] != 0 and not stored.called
+        code, out, err = run_cli('set', '--stored', '--root', directory)
+        assert code == 0 and UUID not in out + err and stored.call_args[0] == (Path('/'),)
+    assert tunnel.stored_server(root) == server
+    with patch('os.geteuid', return_value=1):
+        tunnel.configure(root, second)
     rich = tunnel.parse_link(f'vless://{UUID}@198.51.100.9:8443?security=reality&sni=www.example.com&fp=ios'
                              f'&pbk={PBK}&sid=0123abcd&spx=%2Fsearch%3Fq%3D1%26a%3Db&flow=xtls-rprx-vision&pqv={PQV}')
     with patch('os.geteuid', return_value=1):

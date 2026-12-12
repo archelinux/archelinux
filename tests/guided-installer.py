@@ -573,6 +573,36 @@ with patch('archinstall.arche.subprocess.run', return_value=subprocess.Completed
     except RuntimeError as error:
         # The message reaches install.log: it must not name the server.
         assert '192.0.2.10' not in str(error), error
+# A tunnel that the live system already uses is the new system's tunnel too, also when the step is skipped.
+with TemporaryDirectory() as directory:
+    stored = Path(directory) / 'arche.json'
+    with patch('archinstall.arche.TUNNEL_CONFIG', stored), patch('archinstall.arche.subprocess.run') as run:
+        run.return_value = subprocess.CompletedProcess([], 0, f'Kill switch: ACTIVE.\nServer:      {summary}\nIPv6:        off\n', '')
+        assert arche.live_tunnel() == {'link': None, 'summary': None, 'connected': False} and not run.called
+        stored.touch()
+        assert arche.live_tunnel() == {'link': None, 'summary': summary, 'connected': True}
+        run.return_value.returncode = 1
+        adopted = arche.live_tunnel()
+        assert adopted == {'link': None, 'summary': summary, 'connected': False}
+        run.return_value = subprocess.CompletedProcess([], 2, 'Kill switch: BLOCKING EVERYTHING\n', '')
+        assert arche.live_tunnel() == {'link': None, 'summary': None, 'connected': False}
+    with patch.dict(arche.TUNNEL, adopted), patch('archinstall.arche.subprocess.run',
+                                                  return_value=subprocess.CompletedProcess([], 0, '', '')) as run:
+        assert 'arche-tunnel' in package_plan(config) and arche.tunnel_summary(config) == f'Tunnel: {summary}'
+        arche.configure_tunnel(Path('/mnt'))
+        run.assert_called_once_with(['arche-tunnel', 'set', '--stored', '--root', '/mnt'],
+                                    input=None, capture_output=True, text=True, check=False)
+# Networks joined in the installer's Wi-Fi step move to iwd, readable only by root.
+with TemporaryDirectory() as directory:
+    wpa, iwd = Path(directory) / 'wpa.conf', Path(directory) / 'iwd'
+    arche.keep_wifi(wpa, iwd)
+    assert not iwd.exists()
+    wpa.write_text('ctrl_interface=/run/wpa_supplicant\nupdate_config=1\nnetwork={\n\tssid="Home Net-1"\n\tpsk=" a\\"b}c"\n\tmesh_fwding=1\n}\n\n'
+                   '\nnetwork={\n\tssid="Caf\u00e9/2"\n\tpsk="password"\n}\n\nnetwork={\n\tssid="open"\n\tkey_mgmt=NONE\n}\n')
+    arche.keep_wifi(wpa, iwd)
+    assert {path.name: path.read_text() for path in iwd.iterdir()} == {
+        'Home Net-1.psk': '[Security]\nPassphrase=\\sa\\\\"b}c\n', '=436166c3a92f32.psk': '[Security]\nPassphrase=password\n'}
+    assert all(path.stat().st_mode & 0o777 == 0o600 for path in iwd.iterdir())
 # With a tunnel, Bluetooth is installed but not enabled.
 with TemporaryDirectory() as target, patch('archinstall.arche.shutil.copytree'), \
         patch('archinstall.arche.shutil.copyfile'), patch('archinstall.arche.configure_tunnel') as configure:

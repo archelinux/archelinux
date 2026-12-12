@@ -602,7 +602,13 @@ def command_check(args):
 def command_set(args):
     root = Path(args.root)
     offline = args.offline or root != Path('/')
-    server = parse_link(read_link(args.source))
+    if args.stored:
+        if not offline:
+            raise SystemExit('arche-tunnel: --stored copies the tunnel of this system to another one; it needs --root.')
+        require_root()
+        server = stored_server(Path('/'))
+    else:
+        server = parse_link(read_link(args.source))
     if root == Path('/'):
         require_root()
     if offline:
@@ -619,6 +625,8 @@ def command_set(args):
     was_running = {unit: active(unit) for unit in NETWORK_SERVICES}
     others = [unit for unit in OTHER_MANAGERS if active(unit)]
     run('systemctl', 'stop', 'arche-tunnel.service', *NETWORK_SERVICES, *others, check=False)
+    # Also the ones started without a service, such as the installer's Wi-Fi step, but not those in containers.
+    run('pkill', '--ns', str(os.getpid()), '-x', 'wpa_supplicant|dhcpcd|dhclient', check=False)
     reset_interfaces()
     run('systemctl', 'daemon-reload')
     # Containers get the limits in containers.conf from the service that starts them.
@@ -953,6 +961,7 @@ def main(argv=None):
         if name == 'set':
             sub.add_argument('--offline', action='store_true', help='only write files; for chroots and installers')
             sub.add_argument('--root', default='/', help=argparse.SUPPRESS)
+            sub.add_argument('--stored', action='store_true', help=argparse.SUPPRESS)
     off = commands.add_parser('off')
     off.add_argument('--offline', action='store_true', help='only remove files')
     off.add_argument('--root', default='/', help=argparse.SUPPRESS)

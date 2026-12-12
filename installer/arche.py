@@ -1,6 +1,7 @@
 """Archelinux choices for the archinstall guided workflow."""
 from configparser import ConfigParser
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -243,13 +244,13 @@ async def select_tools(preset):
 
 # The share link holds the server's secrets. It lives only in this process: never
 # in ArchConfig, the saved configuration, the debug log or a command line.
-TUNNEL = {'link': None, 'summary': None, 'connected': False}
+TUNNEL_CONFIG = Path('/etc/xray/arche.json')
 TUNNEL_HEADER = """Everything goes through your own Xray server, from the first boot on.
 Optional. Leave the field empty for a normal connection.
 
 Takes a vless:// link with REALITY and an IPv4 address. Until you enter one,
 this live system uses the network directly."""
-TUNNEL_FILES = ['/etc/xray/arche.json', '/etc/arche-tunnel/kill-switch.nft', '/etc/systemd/network/']
+TUNNEL_FILES = [str(TUNNEL_CONFIG), '/etc/arche-tunnel/kill-switch.nft', '/etc/systemd/network/']
 
 
 def tunnel_command(*args, link=None):
@@ -258,6 +259,32 @@ def tunnel_command(*args, link=None):
 
 def tunnel_error(result):
     return result.stderr.strip().removeprefix('arche-tunnel: ')
+
+
+def live_tunnel():
+    """The tunnel that the live system already uses. Turned on in the shell before the first connection, it
+    keeps the whole installation off the local network; the new system gets the same one."""
+    status = tunnel_command('status') if TUNNEL_CONFIG.exists() else None
+    server = re.search(r'^Server: +(.+)$', status.stdout, re.M) if status else None
+    return {'link': None, 'summary': server and server[1], 'connected': bool(server) and status.returncode == 0}
+
+
+TUNNEL = live_tunnel()
+
+
+def keep_wifi(wpa=Path('/etc/wpa_supplicant/wpa_supplicant.conf'), iwd=Path('/var/lib/iwd')):
+    """The installer joins Wi-Fi with wpa_supplicant, which the tunnel stops. iwd joins the same networks again,
+    with a random address, and the new system gets them with iwd's other networks."""
+    for network in re.findall(r'^network=\{\n(.*?)^\}', wpa.read_text() if wpa.is_file() else '', re.M | re.S):
+        fields = dict(re.findall(r'^\s*(ssid|psk)="(.*)"$', network, re.M))
+        if len(fields) < 2:
+            continue
+        ssid, passphrase = fields['ssid'], fields['psk'].replace('\\', '\\\\')
+        path = iwd / ((ssid if re.fullmatch(r'[A-Za-z0-9_ -]+', ssid) else '=' + ssid.encode().hex()) + '.psk')
+        if not path.exists():
+            iwd.mkdir(mode=0o700, parents=True, exist_ok=True)
+            path.touch(mode=0o600)
+            path.write_text('[Security]\nPassphrase=' + re.sub('^ ', r'\\s', passphrase) + '\n')
 
 
 def check_tunnel_link(link):
@@ -270,6 +297,7 @@ def check_tunnel_link(link):
 
 def start_live_tunnel(link):
     """Turn on the kill switch and the tunnel in the live system; returns what went wrong."""
+    keep_wifi()
     started = tunnel_command('set', '-', link=link)
     if started.returncode:
         return 'The tunnel did not start. ' + tunnel_error(started)
@@ -297,7 +325,7 @@ async def select_tunnel(preset):
 
 def preview_tunnel(item):
     """The inspector next to the main menu, in the form the other settings have."""
-    if not TUNNEL['link']:
+    if not TUNNEL['summary']:
         return 'value\noff'
     state = 'on' if TUNNEL['connected'] else 'no connection, everything is blocked'
     return '\n\n'.join([f'value\n{state}\n{TUNNEL["summary"].split()[0]}', 'files\n' + '\n'.join(TUNNEL_FILES),
@@ -305,7 +333,7 @@ def preview_tunnel(item):
 
 
 def tunnel_summary(config):
-    if not TUNNEL['link']:
+    if not TUNNEL['summary']:
         return 'Tunnel: off'
     from archinstall.lib.models.network import NicType
 
@@ -426,7 +454,7 @@ def package_plan(config):
         packages.append('nvidia-utils')
     if selected_browser(config):
         packages.append('xdg-utils')
-    if TUNNEL['link']:
+    if TUNNEL['summary']:
         packages.append('arche-tunnel')
     return list(dict.fromkeys(packages))
 
@@ -570,9 +598,9 @@ def prepare_target(installation, config):
         installation.enable_service('greetd.service')
     # Bluetooth advertises the device to anyone nearby; with a tunnel it stays
     # off until the user turns it on.
-    if 'bluez' in packages and not TUNNEL['link']:
+    if 'bluez' in packages and not TUNNEL['summary']:
         installation.enable_service('bluetooth.service')
-    if TUNNEL['link']:
+    if TUNNEL['summary']:
         configure_tunnel(target)
 
 
@@ -581,8 +609,11 @@ def configure_tunnel(target):
     stage('Configuring', 'tunnel')
     # The link goes through standard input: never on a command line, in the
     # archinstall log or in the saved configuration.
-    result = subprocess.run(['arch-chroot', str(target), 'arche-tunnel', 'set', '--offline', '-'],
-                            input=TUNNEL['link'], capture_output=True, text=True, check=False)
+    if TUNNEL['link']:
+        command, link = ['arch-chroot', str(target), 'arche-tunnel', 'set', '--offline', '-'], TUNNEL['link']
+    else:
+        command, link = ['arche-tunnel', 'set', '--stored', '--root', str(target)], None
+    result = subprocess.run(command, input=link, capture_output=True, text=True, check=False)
     if result.returncode:
         # Not its error output: that can name the server, and this message ends up in install.log.
         raise RuntimeError('arche-tunnel could not configure the tunnel on the new system.')

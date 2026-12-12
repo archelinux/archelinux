@@ -36,12 +36,16 @@ def link(**params):
     return text
 
 
+SECRETS = ('unsafe', 'grpc', 'cdn.', '/ws', 'h2', '169.254', '240.0')  # values that are rejected below
+
+
 def rejected(text, fragment=''):
     try:
         tunnel.parse_link(text)
     except tunnel.LinkError as error:
         assert fragment in str(error), (text, error)
-        assert UUID not in str(error) and PBK not in str(error), 'errors must not echo secrets'
+        for secret in (UUID, PBK, '203.0.113.7', 'example.com', *SECRETS):
+            assert secret not in str(error), ('errors must not repeat values', error)
         return
     raise AssertionError(f'accepted: {text}')
 
@@ -92,16 +96,16 @@ for text, fragment in [
     (link(sni=None), 'no sni'),
     (link(flow=None), 'no flow'),
     (link(flow='xtls-rprx-vision-udp443'), 'flow='),
-    (link(type='ws'), 'Transport ws'),
-    (link(type='grpc'), 'Transport grpc'),
-    (link(type='xhttp'), 'Transport xhttp'),
-    (link(type='kcp'), 'Transport kcp'),
+    (link(type='ws'), 'transport (type)'),
+    (link(type='grpc'), 'transport (type)'),
+    (link(type='xhttp'), 'transport (type)'),
+    (link(type='kcp'), 'transport (type)'),
     (link(encryption='mlkem768x25519plus.native.0rtt.abc'), 'VLESS encryption'),
-    (link(fp='unsafe'), 'Fingerprint'),
-    (link(fp='hellogolang'), 'Fingerprint'),
-    (link(fp='random'), 'Fingerprint'),
-    (link(fp='randomized'), 'Fingerprint'),
-    (link(fp='360'), 'Fingerprint'),
+    (link(fp='unsafe'), 'fingerprint (fp)'),
+    (link(fp='hellogolang'), 'fingerprint (fp)'),
+    (link(fp='random'), 'fingerprint (fp)'),
+    (link(fp='randomized'), 'fingerprint (fp)'),
+    (link(fp='360'), 'fingerprint (fp)'),
     (link(pbk=PBK[:-1]), 'pbk'),
     (link(pbk=PBK + 'A'), 'pbk'),
     (link(pbk='+' + PBK[1:]), 'pbk'),
@@ -114,13 +118,13 @@ for text, fragment in [
     (link(sni='192.0.2.1'), 'sni'),
     (link(sni='localhost'), 'sni'),
     (link(sni='-bad.example.com'), 'sni'),
-    (link(allowInsecure='1'), 'allowInsecure=1'),
-    (link(headerType='http'), 'headerType=http'),
-    (link(host='cdn.example.com'), 'host='),
-    (link(path='%2Fws'), 'path='),
-    (link(serviceName='grpc'), 'serviceName='),
-    (link(alpn='h2'), 'alpn='),
-    (link(packetEncoding='packet'), 'packetEncoding='),
+    (link(allowInsecure='1'), 'allowInsecure'),
+    (link(headerType='http'), 'headerType'),
+    (link(host='cdn.example.com'), 'value of host'),
+    (link(path='%2Fws'), 'value of path'),
+    (link(serviceName='grpc'), 'value of serviceName'),
+    (link(alpn='h2'), 'value of alpn'),
+    (link(packetEncoding='packet'), 'value of packetEncoding'),
     (link(extra='1'), 'Unknown parameter extra'),
     (link(fragment='1'), 'Unknown parameter'),
     (BASE + f'&pbk={PBK}', 'appears twice'),
@@ -429,25 +433,38 @@ with tempfile.TemporaryDirectory() as directory:
     assert marks[0] == marks[1] != marks[2] != marks[3] == marks[4], marks
     # A stored configuration that was edited to something a link could not say is refused.
     original = config_file.read_text()
-    for edit in (lambda c: c['outbounds'][0]['settings'].update(address='vpn.example.com'),
-                 lambda c: c['outbounds'][0]['streamSettings']['realitySettings'].update(fingerprint='random'),
-                 lambda c: c['outbounds'][0]['settings'].update(flow=''),
-                 lambda c: c['outbounds'][0]['settings'].update(id=['x']),
-                 lambda c: c['outbounds'].reverse()):
+    # The error names the field and never repeats the value.
+    reality = lambda c: c['outbounds'][0]['streamSettings']['realitySettings']  # noqa: E731
+    for edit, field in ((lambda c: c['outbounds'][0]['settings'].update(address='vpn.bad.example'), 'server address'),
+                        (lambda c: c['outbounds'][0]['settings'].update(address='127.0.0.1'), 'server address'),
+                        (lambda c: c['outbounds'][0]['settings'].update(address=['bad']), 'address'),
+                        (lambda c: c['outbounds'][0]['settings'].update(port='bad'), 'port'),
+                        (lambda c: c['outbounds'][0]['settings'].update(id='bad'), 'user ID'),
+                        (lambda c: c['outbounds'][0]['settings'].update(id=['bad']), 'id'),
+                        (lambda c: c['outbounds'][0]['settings'].update(flow='bad'), 'flow'),
+                        (lambda c: reality(c).update(fingerprint='bad'), 'fp'),
+                        (lambda c: reality(c).update(serverName='bad'), 'sni'),
+                        (lambda c: reality(c).update(password='bad'), 'pbk'),
+                        (lambda c: reality(c).update(shortId='bad'), 'sid'),
+                        (lambda c: reality(c).update(spiderX='bad'), 'spx'),
+                        (lambda c: reality(c).update(mldsa65Verify='bad'), 'pqv'),
+                        (lambda c: reality(c).pop('password'), 'password is missing'),
+                        (lambda c: c['outbounds'].clear(), 'structure')):
         damaged = json.loads(original)
         edit(damaged)
         config_file.write_text(json.dumps(damaged))
         try:
             tunnel.stored_server(root)
             raise AssertionError(damaged)
-        except (tunnel.LinkError, KeyError, ValueError, TypeError):
-            pass
+        except (LookupError, ValueError, TypeError) as error:
+            reason = tunnel.damage(error)
+            assert field in reason and 'bad' not in reason and '127.0.0.1' not in reason, (field, reason)
     config_file.write_text('{')
     try:
         tunnel.stored_server(root)
         raise AssertionError('truncated JSON accepted')
-    except ValueError:
-        pass
+    except ValueError as error:
+        assert tunnel.damage(error) == '/etc/xray/arche.json is not valid JSON'
     config_file.write_text(original)
     assert tunnel.configured(root)
     code, out, err = run_cli('off', '--root', directory)

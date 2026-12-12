@@ -80,7 +80,7 @@ INERT = {
 
 
 class LinkError(ValueError):
-    pass
+    """The message names the field and never repeats its value: it can end up in the journal."""
 
 
 def _decode(value):
@@ -121,7 +121,7 @@ def _server_address(host):
     address = ipaddress.IPv4Address(host)
     if (address.is_unspecified or address.is_loopback or address.is_multicast or address.is_link_local
             or address.is_reserved or address in TUN_NETWORK):
-        raise LinkError(f'{address} cannot be a tunnel server.')
+        raise LinkError('The server address cannot be a tunnel server: it is a reserved or local-only address.')
     return str(address)
 
 
@@ -176,7 +176,7 @@ def parse_link(text):
     for key, value in params.items():
         if key in INERT:
             if value not in INERT[key]:
-                raise LinkError(f'{key}={value} is not supported; only VLESS over TCP with REALITY is.')
+                raise LinkError(f'The value of {key} is not supported; only VLESS over TCP with REALITY is.')
         elif key not in ACCEPTED:
             raise LinkError(f'Unknown parameter {key}; refusing a link that may mean something else.')
     for key in REQUIRED:
@@ -185,14 +185,14 @@ def parse_link(text):
     if params['security'] != 'reality':
         raise LinkError('Only REALITY servers are accepted (security=reality).')
     if params.get('type', 'tcp') not in ('tcp', 'raw'):
-        raise LinkError(f'Transport {params["type"]} is not supported; only TCP (raw) with REALITY is.')
+        raise LinkError('The transport (type) is not supported; only TCP (raw) with REALITY is.')
     if params.get('encryption', 'none') != 'none':
         raise LinkError('VLESS encryption is not supported; REALITY already encrypts the connection.')
     if params['flow'] != FLOW:
         raise LinkError(f'Only flow={FLOW} is accepted.')
     fingerprint = params.get('fp') or 'chrome'
     if fingerprint not in FINGERPRINTS:
-        raise LinkError(f'Fingerprint {fingerprint} is not accepted; use one of {", ".join(FINGERPRINTS)}.')
+        raise LinkError(f'The fingerprint (fp) is not accepted; use one of {", ".join(FINGERPRINTS)}.')
     short_id = params.get('sid', '').lower()
     if not SHORT_ID_RE.fullmatch(short_id):
         raise LinkError('sid must be up to 16 hexadecimal digits, an even number of them.')
@@ -556,11 +556,25 @@ def stored_server(root):
              'spx': reality['spiderX']}
     if 'mldsa65Verify' in reality:
         query['pqv'] = reality['mldsa65Verify']
-    if any(not isinstance(value, str) for value in query.values()) or not isinstance(settings['id'], str):
-        raise LinkError('The stored configuration is malformed.')
+    for key, value in {**query, 'id': settings['id'], 'address': settings['address']}.items():
+        if not isinstance(value, str):
+            raise LinkError(f'{key} is not text.')
     text = (f'vless://{settings["id"]}@{settings["address"]}:{settings["port"]}?'
             + '&'.join(f'{key}={urllib.parse.quote(value, safe="")}' for key, value in query.items()))
     return parse_link(text)
+
+
+def damage(error):
+    """What is wrong with the stored configuration: the field, never its value."""
+    if isinstance(error, KeyError):
+        return f'{error.args[0]} is missing'
+    if isinstance(error, json.JSONDecodeError):
+        return f'/{XRAY_CONFIG} is not valid JSON'
+    if isinstance(error, OSError):
+        return f'{error.filename}: {error.strerror}'
+    if isinstance(error, (LinkError, SystemExit)):
+        return str(error).splitlines()[0].removeprefix('arche-tunnel: ').rstrip('.:')
+    return f'/{XRAY_CONFIG} does not have the expected structure'
 
 
 def require_root():
@@ -664,7 +678,7 @@ def command_apply(args):
         except OSError:  # a full disk: the rules on it are still good, with the mark they have
             changed = configure(root, server)
     except (OSError, ValueError, KeyError, IndexError, TypeError, SystemExit) as error:
-        print(f'arche-tunnel: the tunnel configuration is damaged ({type(error).__name__}); '
+        print(f'arche-tunnel: the tunnel configuration is damaged: {damage(error)}; '
               'blocking all network traffic. Run "arche-tunnel set" again or "arche-tunnel off".', file=sys.stderr)
         if args.boot:
             load_rules(BLOCK_ALL)

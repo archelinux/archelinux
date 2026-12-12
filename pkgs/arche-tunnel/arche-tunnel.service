@@ -1,5 +1,5 @@
 [Unit]
-Description=Arche tunnel (Xray, all traffic through one server)
+Description=archelinux tunnel (Xray, all traffic through one server)
 Documentation=file:///usr/share/doc/arche-tunnel/tunnel.md
 Requires=arche-kill-switch.service
 # Also on a system where another network manager is enabled: it stays off.

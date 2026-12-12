@@ -1,5 +1,5 @@
 [Unit]
-Description=Kill switch for the Arche tunnel
+Description=Kill switch for the archelinux tunnel
 Documentation=file:///usr/share/doc/arche-tunnel/tunnel.md
 # Runs before any network interface can come up. systemd-networkd, iwd,
 # systemd-resolved and systemd-timesyncd require this unit through drop-ins:

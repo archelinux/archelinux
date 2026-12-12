@@ -1,6 +1,6 @@
 # Tunnel
 
-[Back to Archelinux](../README.md)
+[Back to archelinux](../README.md)
 
 The optional tunnel sends every connection from this computer, its containers and its virtual machines through one Xray server that you control or trust. A kill switch, loaded before any network interface comes up, blocks everything else. If the tunnel is down, nothing gets through. The local network sees only DHCP, ARP and encrypted traffic to the server.
 
@@ -37,7 +37,8 @@ Before anything goes out directly, `off` closes all connections and gives every 
 - DHCP uses the RFC 7844 anonymity profile. It does not send the host name or an ID derived from the machine ID.
 - Ethernet gets a new random MAC address at every boot. iwd gives Wi-Fi a new, fully random MAC address each time it starts, which is normally once per boot. Within one boot, every Wi-Fi network you join sees the same address.
 - The clock syncs with time.cloudflare.com by IP address, through the tunnel.
-- Network files in `/etc/systemd/network` are overridden, so wired and wireless interfaces always use DHCP. `/etc/iwd/main.conf` is not read. Static addressing is not supported in tunnel mode.
+- Network files in `/etc/systemd/network` are overridden, so wired and wireless interfaces always use DHCP. `/etc/iwd/main.conf` is not read. Static addressing is not supported in tunnel mode, also if you chose manual addresses in the installer.
+- systemd-networkd and iwd run the network on every desktop. NetworkManager, which KDE Plasma, Cinnamon, COSMIC and Deepin bring along, does not start while the tunnel is on, and neither do dhcpcd, connman or wpa_supplicant. The network menus of these desktops and of GNOME don't work. Join Wi-Fi with `iwctl` in a terminal.
 - Xray runs as the `xray` user with no capabilities and logs nothing. The tunnel interface `xray0` is created for it by systemd-networkd.
 - The installer doesn't turn Bluetooth on when a tunnel is set. The server settings are stored in `/etc/xray/arche.json`, which only `root` and the `xray` group can read.
 
@@ -48,6 +49,6 @@ Before anything goes out directly, `off` closes all connections and gives every 
 - **Browser fingerprints.** WebRTC can show websites this computer's local addresses, including its address on the local network. Browsers also reveal fonts, screen size and time zone. Use a hardened browser profile if that matters.
 - **What happened before the tunnel was turned on.** In the live system, everything before the Tunnel step goes out directly, as described above.
 - **The time.** A badly wrong clock can stop DNS over TLS until the time syncs through the tunnel.
-- **Root.** Programs running as root can remove the kill switch or work around it, for example with another DHCP client such as dhcpcd or NetworkManager. `arche-tunnel status` warns about other running network managers. `nftables.service` loads `/etc/nftables.conf` and the kill switch together, so a `flush ruleset` line there is safe, but running `nft -f /etc/nftables.conf` by hand removes the kill switch until `systemctl restart arche-kill-switch`.
+- **Root.** Programs running as root can remove the kill switch or work around it. `arche-tunnel status` warns about other running network managers. `nftables.service` loads `/etc/nftables.conf` and the kill switch together, so a `flush ruleset` line there is safe, but running `nft -f /etc/nftables.conf` by hand removes the kill switch until `systemctl restart arche-kill-switch`.
 - **Containers on the host's network.** A container with `--network host` shares this computer's network stack. Root in it can act as the users that the kill switch lets through. It can then send its own DHCP requests, Wi-Fi authentication frames and connections to the server. With `--privileged` or `CAP_NET_ADMIN` it can remove the kill switch. The limits described above cover only containers that the Docker and containerd services start. Any other container on the host's network that has `CAP_NET_RAW` can send whatever it wants through an AF_XDP socket. Examples are Podman run as root with `--network host --cap-add NET_RAW`, and `systemd-nspawn` without a private network. Don't run containers that you don't trust this way. `arche-tunnel status` warns when Docker or containerd runs without the limits.
-- **Disk contents.** The installed packages, the server address in `/etc/xray/arche.json` and the systemd journal entries for the tunnel service reveal that the tunnel is used. `arche-tunnel off` deletes the configuration, but SSDs and journaling file systems can keep old copies. Full-disk encryption protects them when the computer is off.
+- **Disk contents.** The installed packages, the server address in `/etc/xray/arche.json` and the systemd journal entries for the tunnel service reveal that the tunnel is used. `arche-tunnel off` deletes the configuration, but SSDs, journaling file systems and Btrfs snapshots can keep old copies. A snapshot from before the tunnel was turned on starts without it. Full-disk encryption protects them when the computer is off.

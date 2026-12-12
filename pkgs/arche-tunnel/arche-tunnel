@@ -48,9 +48,12 @@ MANAGED_LINKS = {
     'etc/systemd/timesyncd.conf.d/arche-tunnel.conf': SHARE / 'timesyncd.conf',
     'etc/sysctl.d/99-arche-tunnel.conf': SHARE / 'sysctl.conf',
     'etc/systemd/system/iwd.service.d/arche-tunnel.conf': SHARE / 'iwd.service.conf',
+    'etc/systemd/system/docker.service.d/arche-tunnel.conf': SHARE / 'containers.conf',
+    'etc/systemd/system/containerd.service.d/arche-tunnel.conf': SHARE / 'containers.conf',
     'etc/systemd/system/multi-user.target.wants/arche-tunnel.service': UNITS / 'arche-tunnel.service',
 }
 NETWORK_SERVICES = ('systemd-networkd.service', 'systemd-resolved.service', 'systemd-timesyncd.service', 'iwd.service')
+CONTAINER_SERVICES = ('containerd.service', 'docker.service')
 OTHER_MANAGERS = ('NetworkManager.service', 'dhcpcd.service', 'connman.service', 'wpa_supplicant.service', 'dhclient.service')
 MAX_INPUT = 65536
 
@@ -607,6 +610,8 @@ def command_set(args):
     run('systemctl', 'stop', 'arche-tunnel.service', *NETWORK_SERVICES, check=False)
     reset_interfaces()
     run('systemctl', 'daemon-reload')
+    # Containers get the limits in containers.conf from the service that starts them.
+    run('systemctl', 'try-restart', *CONTAINER_SERVICES, check=False)
     # Loads the complete kill switch from the files just written.
     run('systemctl', 'restart', 'arche-kill-switch.service')
     for unit in NETWORK_SERVICES:
@@ -615,6 +620,22 @@ def command_set(args):
     run('systemctl', 'restart', 'arche-tunnel.service')
     print(f'Tunnel on: all traffic goes to {summary(server)}.')
     print('The kill switch is active. Check with: arche-tunnel status')
+    if unlimited_containers():
+        print(UNLIMITED_CONTAINERS, file=sys.stderr)
+
+
+UNLIMITED_CONTAINERS = ('Warning:     Docker or containerd runs without the limits that arche-tunnel sets (containers.conf). A container\n'
+                        '             with --network host can get around the kill switch. Restart the computer.')
+
+
+def unlimited_containers():
+    """Whether Docker, containerd or a container started without the drop-in is running:
+    containers can outlive a restart of the service, and dockerd can be started by hand."""
+    for status in Path('/proc').glob('[0-9]*/status'):
+        text = _read(status) or ''
+        if re.match(r'Name:\t(dockerd|containerd|containerd-shim)\n', text) and '\nSeccomp:\t0\n' in text:
+            return True
+    return False
 
 
 def load_rules(text):
@@ -824,6 +845,8 @@ def command_status(args):
     others = [unit for unit in OTHER_MANAGERS if active(unit)]
     if others:
         print(f'Warning:     {", ".join(others)} running; they can send packets that bypass the kill switch.')
+    if unlimited_containers():
+        print(UNLIMITED_CONTAINERS)
     rules = Path('/etc/nftables.conf')
     if rules.exists() and re.search(r'^\s*flush\s+ruleset', rules.read_text(), re.M):
         print('Warning:     /etc/nftables.conf flushes all tables. nftables.service reloads the kill switch in the same '

@@ -283,7 +283,7 @@ assert nftables['Service'] == {
     'ExecStopPost': ["/bin/sh -c '[ ! -e /etc/arche-tunnel/kill-switch.nft ] || exec /usr/bin/nft -f /etc/arche-tunnel/kill-switch.nft'"]}
 assert [line for line in (PACKAGE / 'nftables.nft').read_text().splitlines() if not line.startswith('#')] == [
     'include "/etc/nftables.conf"', 'include "/etc/arche-tunnel/kill-switch.nft"']
-assert 'nftables.nft -t "$pkgdir/usr/lib/arche-tunnel"' in pkgbuild
+assert 'nftables.nft containers.conf -t "$pkgdir/usr/lib/arche-tunnel"' in pkgbuild
 remove_hook, upgrade_hook = ini('arche-tunnel-remove.hook'), ini('arche-tunnel-upgrade.hook')
 assert remove_hook['Trigger'] == {'Operation': ['Remove'], 'Type': ['Package'], 'Target': ['arche-tunnel', 'xray']}
 assert remove_hook['Action']['When'] == ['PreTransaction'] and 'AbortOnFail' in remove_hook['Action']
@@ -347,6 +347,12 @@ assert iwd['General'] == {'EnableNetworkConfiguration': ['false'], 'AddressRando
 assert iwd['Network'] == {'EnableIPv6': ['false'], 'NameResolvingService': ['none']}
 assert ini('iwd.service.conf')['Service'] == {'ConfigurationDirectory': [''],
                                               'Environment': ['CONFIGURATION_DIRECTORY=/usr/lib/arche-tunnel/iwd']}
+# Containers cannot open AF_XDP sockets, which send below nftables, not with 32-bit system calls or io_uring either.
+assert ini('containers.conf') == {'Service': {
+    'RestrictAddressFamilies': ['~AF_XDP'], 'SystemCallArchitectures': ['native'], 'SystemCallFilter': ['~io_uring_setup'],
+    'SystemCallErrorNumber': ['EPERM']}}
+for service_name in ('docker', 'containerd'):
+    assert tunnel.MANAGED_LINKS[f'etc/systemd/system/{service_name}.service.d/arche-tunnel.conf'] == tunnel.SHARE / 'containers.conf'
 sysctl = dict(line.split(' = ') for line in (PACKAGE / 'sysctl.conf').read_text().splitlines()
               if line and not line.startswith('#'))
 assert sysctl == {
@@ -362,6 +368,7 @@ installed = {
      '00-arche-tunnel-xray0.network')}
 installed.update({'/usr/lib/arche-tunnel/resolved.conf': 'resolved.conf', '/usr/lib/arche-tunnel/timesyncd.conf': 'timesyncd.conf',
                   '/usr/lib/arche-tunnel/sysctl.conf': 'sysctl.conf', '/usr/lib/arche-tunnel/iwd.service.conf': 'iwd.service.conf',
+                  '/usr/lib/arche-tunnel/containers.conf': 'containers.conf',
                   '/usr/lib/systemd/system/arche-tunnel.service': 'arche-tunnel.service'})
 assert {str(target) for target in tunnel.MANAGED_LINKS.values()} == set(installed)
 

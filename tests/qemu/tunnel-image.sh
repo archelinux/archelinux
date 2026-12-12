@@ -23,8 +23,10 @@ tree=$(mktemp -d /var/tmp/tunnel-image.XXXXXX)
 esp=$(mktemp -d /var/tmp/tunnel-esp.XXXXXX)
 trap 'umount -R "$tree" 2>/dev/null || true; rm -rf "$tree" "$esp"' EXIT
 
-pacstrap -c "$tree" base linux-lts iwd curl python nftables iproute2
+pacstrap -c "$tree" base linux-lts iwd curl python nftables iproute2 iw hostapd dnsmasq
 pacstrap -c -U "$tree" "$repo"/xray-[0-9]*.pkg.tar.zst "$repo"/arche-tunnel-[0-9]*.pkg.tar.zst
+# Arch container images skip etc/pacman.conf (NoExtract); the package removal test needs one.
+[[ -e $tree/etc/pacman.conf ]] || install -m644 /etc/pacman.conf "$tree/etc/pacman.conf"
 
 # The installed Arche network setup, so the tunnel's files have something to override.
 echo leaktest-host > "$tree/etc/hostname"

@@ -48,16 +48,29 @@ sudo python3 tests/qemu/tunnel-leak.py out/tunnel-image REPO_DIR --work out/tunn
 
 The leak test runs an Xray VLESS+REALITY server on the host, which the guest
 reaches at 10.0.2.2, and records every frame of the guest's network device from
-power-on with QEMU's filter-dump. It checks DNS, connections, ping, IPv6, a
-stopped and a killed Xray, network restarts, nftables reloads, a container
-network with a Docker-like accept-all firewall, a bridged physical interface,
-`arche-tunnel off` and `set` at runtime, a second boot with a new MAC address,
-and a boot with a broken kill switch, which must keep the network down. It
-fails if the guest sends anything except ARP, DHCPv4 without a host name or
-machine-derived client ID, or TCP to the tunnel server, or if the host name or
-machine ID appear in any frame. A capture of direct traffic after `arche-tunnel off`
-checks that the analysis does report leaks. The server needs internet access. Captures and
-`results.json` stay in the work directory.
+power-on with QEMU's filter-dump. The captures cover:
+
+- DNS, connections, ping, IPv6, raw packet sockets, a stopped and a killed Xray,
+  and network restarts
+- repeated `nftables.service` restarts with a `flush ruleset` configuration
+  while traffic tries to leave
+- a neighbor on the local network that sends ARP, ICMP, TCP, UDP, IGMP and IPv6
+  router advertisements to the guest, and tries to route through it
+- containers behind a bridge with a Docker-like accept-all firewall, a bridged
+  physical interface, macvlan, ipvlan and macvtap
+- simulated Wi-Fi (mac80211_hwsim), recorded at the access point
+- refused package removal, a package upgrade, `arche-tunnel off`, and `set`
+  while the normal network is running
+- boots with `nftables.service` enabled, with the rules file missing, with the
+  kill switch masked and with a damaged configuration; the last two must not
+  send a single frame
+
+It fails if the guest sends anything except ARP for its own address, DHCPv4
+without a host name or machine-derived client ID, or REALITY connections to the
+tunnel server, or if the host name or machine ID appear in any frame. A capture
+of direct traffic after `arche-tunnel off` checks that the analysis does report
+leaks. The server needs internet access. Captures and `results.json` stay in
+the work directory.
 
 ## Acceptance record — 2026-11-11
 

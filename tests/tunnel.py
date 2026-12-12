@@ -190,6 +190,9 @@ assert accepts(rules) == [
     'meta mark 0x5ac31e07 meta priority 5ac3:1e00 ip daddr 203.0.113.7 tcp dport 443 accept',
     'meta skuid 976 udp sport 68 udp dport 67 accept',
 ], accepts(rules)
+# Xray's own connections stay out of the tunnel, and the tunnel's address stays in it.
+assert re.search(r'oifname "xray0" meta skuid 968 drop\n\t\toifname "xray0" ip daddr 203.0.113.7 tcp dport 443 ct mark 0x5ac31e07 drop\n'
+                 r'\t\toifname "xray0" accept\n\t\t#[^\n]*\n\t\tip saddr 198.18.0.0/30 drop\n', rules)
 egress = rules.split('table netdev arche_tunnel {')[1]
 assert egress.index(f'ether type 0x888e meta oifkind {VIRTUAL} drop') < egress.index(f'meta oifkind {VIRTUAL} accept')
 hooks = r'type filter hook (\w+)(?: devices = \{ "\*" \})? priority filter; policy (\w+);'
@@ -332,10 +335,11 @@ assert xray0['Link'] == {'RequiredForOnline': ['yes']}, 'network-online.target w
 assert xray0['Network']['IgnoreCarrierLoss'] == ['yes'] and xray0['Network']['ConfigureWithoutCarrier'] == ['yes']
 assert xray0['Match'] == {'Name': ['xray0']} and xray0['Network']['Address'] == ['198.18.0.1/30']
 assert xray0['Route'] == {'Destination': ['0.0.0.0/0'], 'Table': ['7353']}
-assert xray0['RoutingPolicyRule'] == {'User': ['xray'], 'Table': ['main', 'main', '7353'],
-                                     'Priority': ['7350', '7351', '7352'], 'SuppressPrefixLength': ['0']}
+assert xray0['RoutingPolicyRule'] == {'User': ['xray', 'xray'], 'Table': ['main', 'main', '7353'], 'Type': ['unreachable'],
+                                     'Priority': ['7350', '7351', '7352', '7353'], 'SuppressPrefixLength': ['0']}
 assert re.findall(r'\[RoutingPolicyRule\]\n((?:\w+=.*\n)+)', (PACKAGE / '00-arche-tunnel-xray0.network').read_text()) == [
-    'User=xray\nTable=main\nPriority=7350\n', 'Table=main\nSuppressPrefixLength=0\nPriority=7351\n', 'Table=7353\nPriority=7352\n']
+    'User=xray\nTable=main\nPriority=7350\n', 'User=xray\nType=unreachable\nPriority=7351\n',
+    'Table=main\nSuppressPrefixLength=0\nPriority=7352\n', 'Table=7353\nPriority=7353\n']
 resolved = ini('resolved.conf')['Resolve']
 assert resolved == {'DNS': ['1.1.1.1#cloudflare-dns.com 9.9.9.9#dns.quad9.net'], 'DNSOverTLS': ['yes'],
                     'Domains': ['~.'], 'FallbackDNS': [''], 'LLMNR': ['no'], 'MulticastDNS': ['no']}

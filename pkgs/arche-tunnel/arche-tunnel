@@ -306,10 +306,13 @@ def kill_switch(server, xray_uid, network_uid, marks, local=True):
                   f'\t\t# packets the kernel sends on them after Xray closed the socket pass too.\n'
                   f'\t\tmeta skuid {xray_uid} {to_server} ct mark set {mark} {sign} accept\n'
                   f'\t\t{to_server} ct mark {mark} ct state established ct direction original {sign} accept\n')
+        inside = (f'\t\t# Xray\'s connections never go into the tunnel, which is Xray itself.\n'
+                  f'\t\toifname "{TUN}" meta skuid {xray_uid} drop\n'
+                  f'\t\toifname "{TUN}" {to_server} ct mark {mark} drop\n')
         egress = f'\t\t{signed} {to_server} accept\n'
         arp = f'\t\t{sign}\n'
     else:
-        output = egress = arp = ''
+        inside = output = egress = arp = ''
     if server and local:
         egress = ('\t\t# Wi-Fi authentication (EAPOL) from iwd, which runs as root. Not from containers: the user\n'
                   '\t\t# only matches in this network namespace. A macvtap interface, which virtual machines use,\n'
@@ -352,7 +355,9 @@ table inet {TABLE} {{
 	chain output {{
 		type filter hook output priority filter; policy drop;
 		oifname "lo" accept
-		oifname "{TUN}" accept
+{inside}		oifname "{TUN}" accept
+		# The tunnel's own address stays inside.
+		ip saddr {TUN_NETWORK} drop
 {output}		reject with icmpx admin-prohibited
 	}}
 }}

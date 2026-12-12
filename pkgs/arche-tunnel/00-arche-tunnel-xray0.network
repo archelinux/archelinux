@@ -31,15 +31,22 @@ User=xray
 Table=main
 Priority=7350
 
+# Without a route there, for example with the cable out, they fail. They must
+# not go into the tunnel, which is Xray itself.
+[RoutingPolicyRule]
+User=xray
+Type=unreachable
+Priority=7351
+
 # Routes to directly connected networks: container and VM bridges work. The
 # kill switch drops anything for the physical network's own subnet, so local
 # network addresses are unreachable; there is no LAN exception.
 [RoutingPolicyRule]
 Table=main
 SuppressPrefixLength=0
-Priority=7351
+Priority=7352
 
 # Everything else goes into the tunnel.
 [RoutingPolicyRule]
 Table=7353
-Priority=7352
+Priority=7353

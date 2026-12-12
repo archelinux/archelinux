@@ -188,6 +188,14 @@ start=$SECONDS
 systemctl start network-online.target
 echo "network-online.target without a cable: $((SECONDS - start)) s"
 test $((SECONDS - start)) -lt 45
+# Programs keep trying. With the tunnel on, Xray's connections must not loop through the tunnel
+# and go out with its address when the cable is back.
+for attempt in 1 2 3; do fail curl -sS --max-time 4 -o /dev/null https://1.1.1.1/; done
+test -z "$(ss -Htan src 198.18.0.1 dport = :$port)"
+'''
+
+CABLE_BACK = r'''
+arche-tunnel test --wait 90
 '''
 
 READY = r'''
@@ -1429,6 +1437,7 @@ def main():
         guest.command('set_link', {'name': 'n0', 'up': False})
         run_job('boot-nftables-no-cable', NO_CABLE)
         guest.command('set_link', {'name': 'n0', 'up': True})
+        run_job('boot-nftables-cable-back', CABLE_BACK)
         run_job('remove-rules-file', REMOVE_RULES_FILE)
         guest.stop()
         # The rules file is gone: it is regenerated at boot.

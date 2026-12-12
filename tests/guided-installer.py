@@ -85,8 +85,10 @@ with TemporaryDirectory() as target, patch('archinstall.arche.shutil.copytree'),
     installation = Mock(target=Path(target), _kernel_params=[])
     prepared = ArchConfig.from_config({'arche_tools': ['google-chrome', 'spotify', 'sway']}, Arguments())
     prepare_target(installation, prepared)
-    assert installation.arch_chroot.call_args_list[1:3] == [
-        call('flatpak remote-add --system --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo'),
+    calls = installation.arch_chroot.call_args_list
+    remote = call('flatpak remote-add --system --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo')
+    assert calls[calls.index(remote):calls.index(remote) + 2] == [
+        remote,
         call('flatpak install --system --noninteractive flathub com.google.Chrome com.spotify.Client', peek_output=True),
     ]
     installation.enable_service.assert_any_call('bluetooth.service')
@@ -239,6 +241,8 @@ with TemporaryDirectory() as directory:
     plain_target = Mock(target=target / 'plain', _kernel_params=[])
     configure_boot(plain_target, plain)
     assert plain_target._kernel_params == QUIET_BOOT and not (target / 'plain/boot').exists()
+    installation.arch_chroot.assert_called_with('/usr/lib/arche/arche-grub-name')
+    plain_target.arch_chroot.assert_not_called()
 with TemporaryDirectory() as directory:
     fresh = Path(directory) / 'grub'
     set_shell_variables(fresh, {'GRUB_TIMEOUT': '3'})

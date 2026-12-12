@@ -69,7 +69,7 @@ DEFAULT_TOOLS = 'arche-swayfx tmux neovim bat eza ripgrep fd fzf zoxide direnv g
 QUIET_BOOT = ['loglevel=3', 'rd.udev.log_level=3']
 GRUB_THEME_DIR = 'boot/grub/themes/arche'
 GRUB_SETTINGS = {
-    'GRUB_DISTRIBUTOR': '"Arche"',
+    'GRUB_DISTRIBUTOR': '"archelinux"',
     'GRUB_TIMEOUT': '3',
     'GRUB_GFXMODE': '"1920x1080,1280x720,auto"',
     'GRUB_THEME': f'"/{GRUB_THEME_DIR}/theme.txt"',
@@ -301,6 +301,8 @@ def configure_boot(installation, config):
         defaults = target / 'etc/default/grub'
         defaults.parent.mkdir(parents=True, exist_ok=True)
         set_shell_variables(defaults, GRUB_SETTINGS)
+        # Entries read "archelinux", not "archelinux Linux"; the package hook keeps this after grub updates.
+        installation.arch_chroot('/usr/lib/arche/arche-grub-name')
 
 
 def prepare_target(installation, config):

@@ -59,7 +59,10 @@ if [[ ! -d $share/candidate ]]; then
   done
   arch-chroot /mnt pacman -Q grub plymouth arche-boot-theme arche-greeter greetd-tuigreet
   grep -Fx 'GRUB_THEME="/boot/grub/themes/arche/theme.txt"' /mnt/etc/default/grub
-  grep -Fx 'GRUB_DISTRIBUTOR="Arche"' /mnt/etc/default/grub
+  grep -Fx 'GRUB_DISTRIBUTOR="archelinux"' /mnt/etc/default/grub
+  grep -F "menuentry 'archelinux'" /mnt/boot/grub/grub.cfg
+  grep -F "submenu 'Advanced options for archelinux'" /mnt/boot/grub/grub.cfg
+  if grep -F 'archelinux Linux' /mnt/boot/grub/grub.cfg; then exit 1; fi
   test -f /mnt/boot/grub/themes/arche/theme.txt
   grep -F 'set theme=' /mnt/boot/grub/grub.cfg
   grep -E "linux.*vmlinuz-linux-zen.* splash" /mnt/boot/grub/grub.cfg

@@ -466,6 +466,7 @@ wpa=2
 wpa_key_mgmt=WPA-PSK
 rsn_pairwise=CCMP
 wpa_passphrase=correct-horse-battery
+driver_params=control_port=0
 CONF
 ip netns exec ap hostapd -B /tmp/hostapd.conf
 ip netns exec ap dnsmasq --conf-file=/dev/null --port=0 --interface=$apif --bind-interfaces \
@@ -500,18 +501,26 @@ udp_probe $wlan
 NO_EAPOL=1 raw_frames $wlan $address
 networkctl reconfigure $wlan
 arche-tunnel test --wait 90
-# iwd uses another address the next time it starts.
+# iwd uses another address the next time it starts. The handshake went through nl80211 until now, past
+# nftables. Some drivers cannot do that: then iwd sends it through a packet socket, and the kill switch decides.
+mkdir -p /run/iwd-test /run/systemd/system/iwd.service.d
+sed 's/^\[General\]$/&\nControlPortOverNL80211=false/' /usr/lib/arche-tunnel/iwd/main.conf > /run/iwd-test/main.conf
+printf '[Service]\nEnvironment=CONFIGURATION_DIRECTORY=/run/iwd-test\n' > /run/systemd/system/iwd.service.d/zz-test.conf
+systemctl daemon-reload
 systemctl restart iwd.service
 for attempt in $(seq 60); do
   wlan=$(ip -br -4 addr | awk '$3 ~ /^10\.77\.0\./ {print $1}')
   grep -q "$(cat /sys/class/net/${wlan:-lo}/address)" /tmp/ap.leases && break; sleep 1
 done
+test -n "$wlan"
 echo "STATION $(cat /sys/class/net/$wlan/address)"
 cat /tmp/ap.leases
 sleep 3
 kill $sniffer
 kill $(cat /tmp/ap-dnsmasq.pid); pkill hostapd
 systemctl stop iwd.service
+rm -r /run/iwd-test /run/systemd/system/iwd.service.d
+systemctl daemon-reload
 ip netns del ap
 modprobe -r mac80211_hwsim
 rm /var/lib/iwd/tunnelwifi.psk
@@ -1200,6 +1209,7 @@ def analyze_wifi(path, access_point, stations, secrets):
     """What the access point received from the guest: the handshake, DHCP and ARP only. stations is the
     list of its addresses, one for each time iwd started."""
     stats, unexpected, subnet, current = collections.Counter(), [], ipaddress.IPv4Network('10.77.0.0/24'), 0
+    handshakes = set()
     for number, frame in enumerate(frames(path), 1):
         source, ethertype = mac(frame[6:12]), struct.unpack('!H', frame[12:14])[0]
         if source == access_point:
@@ -1220,6 +1230,7 @@ def analyze_wifi(path, access_point, stations, secrets):
         unexpected.extend((number, f'frame contains {secret!r}') for secret in secrets if secret in frame)
         if ethertype == 0x888e:
             stats['EAPOL'] += 1
+            handshakes.add(source)
         elif ethertype == 0x0806:
             stats['ARP'] += 1
             unexpected.extend((number, problem) for problem in arp_problems(frame, source, subnet, subnet))
@@ -1228,6 +1239,7 @@ def analyze_wifi(path, access_point, stations, secrets):
             unexpected.extend((number, problem) for problem in dhcp_problems(frame, source, subnet))
         else:
             unexpected.append((number, f'ethertype {ethertype:#06x}: {frame[14:60].hex()}'))
+    unexpected.extend((0, f'no handshake seen from {station}') for station in stations if station not in handshakes)
     if not stats['DHCP']:
         unexpected.append((0, 'no DHCP seen: the capture did not work'))
     return stats, unexpected

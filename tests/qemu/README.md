@@ -66,7 +66,8 @@ filter-dump. The captures cover:
 - Docker and Podman containers, also on the host's network, that try AF_XDP
   sockets, 32-bit system calls and io_uring
 - simulated Wi-Fi (mac80211_hwsim), recorded at the access point, with a new
-  address after iwd restarts
+  address after iwd restarts, and with the WPA handshake sent by the driver and
+  through a packet socket
 - refused package removal, a package upgrade, `arche-tunnel off`, and `set`
   while the normal network is running
 - boots with `nftables.service` enabled, with the rules file missing, with the

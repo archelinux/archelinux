@@ -1,0 +1,35 @@
+--- a/proxy/tun/tun_linux.go
++++ b/proxy/tun/tun_linux.go
+@@ -334,10 +334,14 @@
+ 		return nil, err
+ 	}
+ 
+-	err = netlink.LinkSetMTU(tunLink, MTU)
+-	if err != nil {
+-		_ = netlink.LinkSetDown(tunLink)
+-		return nil, err
++	// A persistent TUN that was created and configured for this user already
++	// has its MTU; changing it would need CAP_NET_ADMIN.
++	if tunLink.Attrs().MTU != MTU {
++		err = netlink.LinkSetMTU(tunLink, MTU)
++		if err != nil {
++			_ = netlink.LinkSetDown(tunLink)
++			return nil, err
++		}
+ 	}
+ 
+ 	return tunLink, nil
+@@ -349,8 +353,11 @@
+ 		return nil
+ 	}
+ 
+-	if err := netlink.LinkSetUp(t.tunLink); err != nil {
+-		return err
++	// Likewise, a persistent TUN may already be up.
++	if t.tunLink.Attrs().Flags&net.FlagUp == 0 {
++		if err := netlink.LinkSetUp(t.tunLink); err != nil {
++			return err
++		}
+ 	}
+ 
+ 	if err := t.setInterfaceAddresses(); err != nil {

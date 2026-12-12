@@ -179,8 +179,8 @@ assert accepts(rules) == [
     # netdev egress on every interface: physical ones send only what this machine's stack marked.
     'oifname "lo" accept',
     f'meta oifkind {VIRTUAL} accept',
-    'meta mark & 0x10000000 == 0x10000000 ether type arp accept',
     'ether type 0x888e accept',
+    'meta mark & 0x10000000 == 0x10000000 ether type arp accept',
     'meta mark & 0x10000000 == 0x10000000 ip daddr 203.0.113.7 tcp dport 443 accept',
     'meta mark & 0x10000000 == 0x10000000 udp sport 68 udp dport 67 accept',
     'meta skuid 976 udp sport 68 udp dport 67 accept',
@@ -192,13 +192,14 @@ assert 'meta mark set meta mark or 0x10000000' in rules.split('table arp arche_t
 for family in tunnel.FAMILIES:
     assert rules.index(f'delete table {family} arche_tunnel') < rules.index(f'table {family} arche_tunnel {{')
 assert 'flush ruleset' not in rules and 'ip6' not in rules
-# Without DHCP (while network services may still run with other settings), and with no server at all.
-quiet = tunnel.kill_switch(server, 968, 976, dhcp=False)
+# Without DHCP and ARP (while "set" switches over), and with no server at all.
+quiet = tunnel.kill_switch(server, 968, 976, local=False)
 assert [line for line in accepts(rules) if line not in accepts(quiet)] == [
     'meta nfproto ipv4 meta skuid 976 udp sport 68 udp dport 67 meta mark set meta mark or 0x10000000 accept',
+    'meta mark & 0x10000000 == 0x10000000 ether type arp accept',
     'meta mark & 0x10000000 == 0x10000000 udp sport 68 udp dport 67 accept', 'meta skuid 976 udp sport 68 udp dport 67 accept']
 closed = tunnel.kill_switch(None, 968, 976)
-assert '203.0.113.7' not in closed and 'udp dport 67' not in closed and 'skuid' not in closed
+assert '203.0.113.7' not in closed and 'udp dport 67' not in closed and 'skuid' not in closed and 'ether type arp' not in closed
 assert re.findall(hooks, closed) == re.findall(hooks, rules)
 nft = shutil.which('nft')
 if nft:
@@ -279,11 +280,18 @@ assert upgrade_hook['Action']['When'] == ['PostTransaction'] and upgrade_hook['A
 assert 'arche-tunnel-remove.hook arche-tunnel-upgrade.hook -t "$pkgdir/usr/share/libalpm/hooks"' in pkgbuild
 
 service = ini('arche-tunnel.service')
-assert service['Unit']['Requires'] == ['arche-kill-switch.service'] and service['Unit']['After'] == ['arche-kill-switch.service']
+assert service['Unit']['Requires'] == ['arche-kill-switch.service']
 assert service['Unit']['ConditionPathExists'] == ['/etc/xray/arche.json']
 assert service['Service']['ExecStart'] == ['/usr/bin/xray run -c /etc/xray/arche.json']
+# Xray holds no capabilities: networkd creates xray0 for the xray user.
+assert 'AmbientCapabilities' not in service['Service']
+assert service['Unit']['After'] == ['arche-kill-switch.service systemd-networkd.service']
+xray0_netdev = ini('00-arche-tunnel-xray0.netdev')
+assert xray0_netdev == {'NetDev': {'Name': ['xray0'], 'Kind': ['tun'], 'MTUBytes': ['1500']},
+                        'Tun': {'User': ['xray'], 'Group': ['xray']}}
+assert 'tun-persistent.patch' in (ROOT / 'pkgs/xray/PKGBUILD').read_text()
 for key, value in {'User': 'xray', 'Group': 'xray', 'Restart': 'always', 'StandardOutput': 'null', 'StandardError': 'null',
-                   'AmbientCapabilities': 'CAP_NET_ADMIN', 'CapabilityBoundingSet': 'CAP_NET_ADMIN',
+                   'CapabilityBoundingSet': '',
                    'NoNewPrivileges': 'yes', 'ProtectSystem': 'strict', 'ProtectHome': 'yes', 'PrivateTmp': 'yes',
                    'DevicePolicy': 'closed', 'DeviceAllow': '/dev/net/tun rw', 'RestrictNamespaces': 'yes',
                    'MemoryDenyWriteExecute': 'yes', 'SystemCallArchitectures': 'native'}.items():
@@ -303,6 +311,8 @@ assert ini('00-arche-tunnel-ether.network')['Match'] == {'Type': ['ether'], 'Kin
 assert ini('00-arche-tunnel-wlan.network')['Match'] == {'WLANInterfaceType': ['station']}
 assert ini('00-arche-tunnel-ether.link')['Link']['MACAddressPolicy'] == ['random']
 xray0 = ini('00-arche-tunnel-xray0.network')
+assert xray0['Link'] == {'RequiredForOnline': ['no']}, 'networkd brings the persistent TUN up'
+assert xray0['Network']['IgnoreCarrierLoss'] == ['yes'] and xray0['Network']['ConfigureWithoutCarrier'] == ['yes']
 assert xray0['Match'] == {'Name': ['xray0']} and xray0['Network']['Address'] == ['198.18.0.1/30']
 assert xray0['Route'] == {'Destination': ['0.0.0.0/0'], 'Table': ['7353']}
 assert xray0['RoutingPolicyRule'] == {'User': ['xray'], 'Table': ['main', 'main', '7353'],
@@ -331,7 +341,8 @@ assert sysctl == {
 # Every file "set" links to is installed by the package.
 installed = {
     '/usr/lib/arche-tunnel/network/' + name: name for name in
-    ('00-arche-tunnel-ether.link', '00-arche-tunnel-ether.network', '00-arche-tunnel-wlan.network', '00-arche-tunnel-xray0.network')}
+    ('00-arche-tunnel-ether.link', '00-arche-tunnel-ether.network', '00-arche-tunnel-wlan.network', '00-arche-tunnel-xray0.netdev',
+     '00-arche-tunnel-xray0.network')}
 installed.update({'/usr/lib/arche-tunnel/resolved.conf': 'resolved.conf', '/usr/lib/arche-tunnel/timesyncd.conf': 'timesyncd.conf',
                   '/usr/lib/arche-tunnel/sysctl.conf': 'sysctl.conf', '/usr/lib/arche-tunnel/iwd.service.conf': 'iwd.service.conf',
                   '/usr/lib/systemd/system/arche-tunnel.service': 'arche-tunnel.service'})

@@ -2,7 +2,7 @@
 Description=Arche tunnel (Xray, all traffic through one server)
 Documentation=file:///usr/share/doc/arche-tunnel/tunnel.md
 Requires=arche-kill-switch.service
-After=arche-kill-switch.service
+After=arche-kill-switch.service systemd-networkd.service
 ConditionPathExists=/etc/xray/arche.json
 StartLimitIntervalSec=0
 
@@ -20,9 +20,10 @@ StandardOutput=null
 StandardError=null
 LimitNOFILE=65536
 UMask=0077
-# Creating the TUN and setting it up needs CAP_NET_ADMIN, nothing else.
-AmbientCapabilities=CAP_NET_ADMIN
-CapabilityBoundingSet=CAP_NET_ADMIN
+# No capabilities. systemd-networkd creates xray0 as a persistent TUN that
+# belongs to the xray user and configures it; Xray only attaches to it, and
+# restarts until it exists.
+CapabilityBoundingSet=
 NoNewPrivileges=yes
 DevicePolicy=closed
 DeviceAllow=/dev/net/tun rw

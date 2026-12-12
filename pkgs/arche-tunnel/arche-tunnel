@@ -41,6 +41,7 @@ MANAGED_LINKS = {
     'etc/systemd/network/00-arche-tunnel-ether.link': SHARE / 'network/00-arche-tunnel-ether.link',
     'etc/systemd/network/00-arche-tunnel-ether.network': SHARE / 'network/00-arche-tunnel-ether.network',
     'etc/systemd/network/00-arche-tunnel-wlan.network': SHARE / 'network/00-arche-tunnel-wlan.network',
+    'etc/systemd/network/00-arche-tunnel-xray0.netdev': SHARE / 'network/00-arche-tunnel-xray0.netdev',
     'etc/systemd/network/00-arche-tunnel-xray0.network': SHARE / 'network/00-arche-tunnel-xray0.network',
     'etc/systemd/resolved.conf.d/arche-tunnel.conf': SHARE / 'resolved.conf',
     'etc/systemd/timesyncd.conf.d/arche-tunnel.conf': SHARE / 'timesyncd.conf',
@@ -266,11 +267,12 @@ def _quoted(names):
     return '{ ' + ', '.join(f'"{name}"' for name in names) + ' }'
 
 
-def kill_switch(server, xray_uid, network_uid, dhcp=True):
+def kill_switch(server, xray_uid, network_uid, local=True):
     """nftables rules. nft -f applies the file as one transaction.
 
-    server None blocks everything but loopback. dhcp False also blocks DHCP,
-    for the moment when network services still run with other settings."""
+    server None blocks everything but loopback. local False also blocks DHCP
+    and ARP, while the interfaces still have their old addresses and network
+    services may run with other settings."""
     header = '\n'.join(f'table {family} {TABLE}\ndelete table {family} {TABLE}' for family in FAMILIES)
     if server:
         address, port = server['address'], server['port']
@@ -283,7 +285,8 @@ def kill_switch(server, xray_uid, network_uid, dhcp=True):
         egress = f'\t\tmeta mark & {MARK} == {MARK} {to_server} accept\n'
     else:
         output = egress = ''
-    if server and dhcp:
+    if server and local:
+        egress = f"\t\tmeta mark & {MARK} == {MARK} ether type arp accept\n" + egress
         output += ('\t\t# DHCPv4 renewals from systemd-networkd.\n'
                    f'\t\tmeta nfproto ipv4 meta skuid {network_uid} udp sport 68 udp dport 67 meta mark set meta mark or {MARK} accept\n')
         egress += ('\t\t# DHCPv4 from systemd-networkd: renewals, and its first requests, which use a packet socket.\n'
@@ -349,9 +352,8 @@ table netdev {TABLE} {{
 		type filter hook egress devices = {{ "*" }} priority filter; policy drop;
 		oifname "lo" accept
 		meta oifkind {_quoted(VIRTUAL_KINDS)} accept
-		# Physical interfaces from here on.
-		meta mark & {MARK} == {MARK} ether type arp accept
-		# Wi-Fi authentication (EAPOL).
+		# Physical interfaces from here on: Wi-Fi authentication (EAPOL), then
+		# only what this machine's own stack marked.
 		ether type 0x888e accept
 {egress}	}}
 }}
@@ -529,9 +531,10 @@ def command_set(args):
         return
     configure(root, server)
     # The kill switch goes first, before anything else changes. It starts
-    # without DHCP: network services still running with their old settings
-    # could otherwise renew a lease with the host name, from the new address.
-    load_rules(kill_switch(server, *uids(root), dhcp=False))
+    # without DHCP and ARP: network services still running with their old
+    # settings could renew a lease with the host name, and nothing should tie
+    # the old address to the new one.
+    load_rules(kill_switch(server, *uids(root), local=False))
     run('/usr/lib/systemd/systemd-sysctl', str(root / 'etc/sysctl.d/99-arche-tunnel.conf'))
     was_running = {unit: active(unit) for unit in NETWORK_SERVICES}
     run('systemctl', 'stop', 'arche-tunnel.service', *NETWORK_SERVICES, check=False)
@@ -660,6 +663,8 @@ def command_off(args):
     run('systemctl', 'stop', 'arche-kill-switch.service', check=False)
     for family in FAMILIES:
         run('nft', 'delete', 'table', family, TABLE, check=False, quiet=True)
+    # networkd leaves netdevs it created when their file is gone.
+    run('ip', 'link', 'delete', TUN, check=False, quiet=True)
     for key in ('all', 'default'):
         Path(f'/proc/sys/net/ipv6/conf/{key}/disable_ipv6').write_text('0\n')
         for name in ('arp_ignore', 'arp_announce'):
@@ -720,7 +725,8 @@ def command_status(args):
         print('Kill switch: OFF. The tunnel is not configured; traffic goes out directly.')
         return 3
     guarded = kill_switch_state(server)
-    tunnel = active('arche-tunnel.service') and Path(f'/sys/class/net/{TUN}').exists()
+    # xray0 has a carrier only while Xray is attached to it.
+    tunnel = active('arche-tunnel.service') and _read(Path(f'/sys/class/net/{TUN}/carrier')) == '1\n'
     if guarded:
         print('Kill switch: ACTIVE. Nothing leaves this machine except through the tunnel.')
     else:

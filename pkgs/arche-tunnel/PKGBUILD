@@ -10,18 +10,19 @@ depends=('xray' 'nftables' 'iproute2' 'python' 'systemd')
 optdepends=('iwd: Wi-Fi with a random MAC address at every start')
 source=('arche-tunnel' 'arche-kill-switch.service' 'arche-tunnel.service' 'requires-kill-switch.conf'
         'nftables.service.conf' '00-arche-tunnel-ether.link' '00-arche-tunnel-ether.network'
-        '00-arche-tunnel-wlan.network' '00-arche-tunnel-xray0.network' 'resolved.conf' 'timesyncd.conf'
+        '00-arche-tunnel-wlan.network' '00-arche-tunnel-xray0.netdev' '00-arche-tunnel-xray0.network' 'resolved.conf' 'timesyncd.conf'
         'sysctl.conf' 'iwd-main.conf' 'iwd.service.conf' 'nftables.nft' 'arche-tunnel-remove.hook'
         'arche-tunnel-upgrade.hook' 'tunnel.md')
-sha256sums=('d52c244408a83bed421183b1bff773b67a18f419927a02770dbf4165a3806144' 'e392eea3c961979bbfd01333eae65006fe14e02945ef031cf8f71ae431c4467b'
-            'a403da01bdc79a5cbb91e866bfbe59d81905e8a037d616893d45fb749b4682db' '8f8e5b00d38199423a583745e9261339a54af93e2270b3bb60d673d470ee72b1'
+sha256sums=('0be7123431a96a8530b92c50b1d65bdae7e16b488baa59a5006058e30dcdf92f' 'e392eea3c961979bbfd01333eae65006fe14e02945ef031cf8f71ae431c4467b'
+            'f3d75c9bee27338325be2b2ca4e41d8ba4469f0dec475192cd76fb4d3a690f8a' '8f8e5b00d38199423a583745e9261339a54af93e2270b3bb60d673d470ee72b1'
             'c58221de88002e446cdbc9396e7e9e094c347a533da2e703a4a5b0b5f3a0486b' '8bfdc8e1c5faa37f1d167775398499032a32fee0d74b6759bd61a525e7391ebb'
             '679b422e73e7be1e44d18513a5edafdd2973286a92c4e8c3cf07c9eccdbb9576' '0694546c6813bec2123207f5fae58058f4a00183fe885db318b77c85f083e553'
-            'a7fe6c5269eed6edb932876c6cb2264b92da9209fd24825baf111cab06739a3f' '0515b0bb0b6c0a9d1d2d177b8679acc5678d9254435bce89d7a8a4635deaeef0'
-            '6751148b95b82873e8d7b2bbdb9cef2d0fd2ecf3dfece4d29ddc0a06a193cd6e' '2b9d2c00e0cd4ec6ec3797a47c3a86dd222cc49b831bb98597ed3e2a3baf7ed5'
-            'b1a3f3d4e0d413e31d8d4ba04ae85a2c816aa8ce6d4ae8bb0d293749414a641a' 'df3bca8a65e092b629da7582e3da6e15ab008831a14add782e7be98d4e008180'
-            '22d10cfdd04e1130b73fabb2cfb3f6e2c8fc151551ee8b8508e3d7635f325e44' '06eefb026163f0f9c70e0db9085b0234efe2bb69e1f751f7236593bd3f6722e6'
-            'cfa24355c885662868d8f51b069168b04918602b64c1bf3bccb55648b6492dd4' '3c611295e50b4e8373add27aed4fd0112a46486e4caff544169c6024a773fa25')
+            '1978f97c175b2d9ff3949b0e0a2a0e0bacf83df8ebb76eaaeb60f348c61dd6d0' '07c861a08162ed50300617eb762af15d338fbea9fc0aca911e475bd2f87d5736'
+            '0515b0bb0b6c0a9d1d2d177b8679acc5678d9254435bce89d7a8a4635deaeef0' '6751148b95b82873e8d7b2bbdb9cef2d0fd2ecf3dfece4d29ddc0a06a193cd6e'
+            '2b9d2c00e0cd4ec6ec3797a47c3a86dd222cc49b831bb98597ed3e2a3baf7ed5' 'b1a3f3d4e0d413e31d8d4ba04ae85a2c816aa8ce6d4ae8bb0d293749414a641a'
+            'df3bca8a65e092b629da7582e3da6e15ab008831a14add782e7be98d4e008180' '22d10cfdd04e1130b73fabb2cfb3f6e2c8fc151551ee8b8508e3d7635f325e44'
+            '06eefb026163f0f9c70e0db9085b0234efe2bb69e1f751f7236593bd3f6722e6' 'cfa24355c885662868d8f51b069168b04918602b64c1bf3bccb55648b6492dd4'
+            '3c611295e50b4e8373add27aed4fd0112a46486e4caff544169c6024a773fa25')
 
 package() {
   local units="$pkgdir/usr/lib/systemd/system" unit
@@ -36,7 +37,7 @@ package() {
   install -Dm644 nftables.service.conf "$units/nftables.service.d/arche-kill-switch.conf"
   # Linked into /etc by "arche-tunnel set" and removed by "arche-tunnel off".
   install -Dm644 00-arche-tunnel-ether.link 00-arche-tunnel-ether.network 00-arche-tunnel-wlan.network \
-    00-arche-tunnel-xray0.network -t "$pkgdir/usr/lib/arche-tunnel/network"
+    00-arche-tunnel-xray0.netdev 00-arche-tunnel-xray0.network -t "$pkgdir/usr/lib/arche-tunnel/network"
   install -Dm644 resolved.conf timesyncd.conf sysctl.conf iwd.service.conf nftables.nft -t "$pkgdir/usr/lib/arche-tunnel"
   install -Dm644 arche-tunnel-remove.hook arche-tunnel-upgrade.hook -t "$pkgdir/usr/share/libalpm/hooks"
   install -Dm644 iwd-main.conf "$pkgdir/usr/lib/arche-tunnel/iwd/main.conf"

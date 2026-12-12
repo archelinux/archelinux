@@ -1,0 +1,12 @@
+# Linked into /etc/systemd/network by arche-tunnel while the tunnel is on.
+# networkd creates xray0 as a persistent TUN that the xray user may attach to,
+# so Xray runs without CAP_NET_ADMIN. While Xray is not attached, the
+# interface has no carrier and drops whatever is routed to it.
+[NetDev]
+Name=xray0
+Kind=tun
+MTUBytes=1500
+
+[Tun]
+User=xray
+Group=xray

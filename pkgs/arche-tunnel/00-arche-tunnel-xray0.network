@@ -1,16 +1,17 @@
 # Linked into /etc/systemd/network by arche-tunnel while the tunnel is on.
-# Xray creates xray0 and brings it up; networkd owns its address, the default
-# route in table 7353 and the rules, so it never removes them as foreign.
+# networkd creates xray0 (00-arche-tunnel-xray0.netdev), brings it up and owns
+# its address, the default route in table 7353 and the rules. They stay while
+# Xray is not attached: what is routed into xray0 then is dropped.
 [Match]
 Name=xray0
 
 [Link]
-ActivationPolicy=manual
 RequiredForOnline=no
 
 [Network]
 Address=198.18.0.1/30
 ConfigureWithoutCarrier=yes
+IgnoreCarrierLoss=yes
 LinkLocalAddressing=no
 IPv6AcceptRA=no
 LLMNR=no

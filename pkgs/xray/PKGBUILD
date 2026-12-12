@@ -12,11 +12,17 @@ depends=('glibc')
 makedepends=('go')
 conflicts=('xray-bin' 'xray-git')
 options=('!debug')
-source=('xray-26.11.9.tar.gz::https://codeload.github.com/XTLS/Xray-core/tar.gz/refs/tags/v26.11.9' 'sysusers.conf')
-sha256sums=('d5a47bed1b85e1cdfe3cb2f88a02e2db7144f0f8bee541d20b84fafa8fdf6c8d' '6b447f74130716066fb2f79823900aff3893eb14ec379929437cf29ae3778deb')
+source=('xray-26.11.9.tar.gz::https://codeload.github.com/XTLS/Xray-core/tar.gz/refs/tags/v26.11.9' 'sysusers.conf'
+        'tun-persistent.patch')
+sha256sums=('d5a47bed1b85e1cdfe3cb2f88a02e2db7144f0f8bee541d20b84fafa8fdf6c8d' '6b447f74130716066fb2f79823900aff3893eb14ec379929437cf29ae3778deb'
+            '30e3d134723aa4e607366d8cd8986249af204cc78d747fe48649b5144917355b')
 
 prepare() {
   cd "Xray-core-$pkgver"
+  # Use a persistent TUN that was created for this user (systemd-networkd
+  # .netdev with User=xray) without CAP_NET_ADMIN: leave its MTU and link
+  # state alone when they are already right.
+  patch -Np1 -i ../tun-persistent.patch
   # Module hashes are pinned by go.sum; never fetch a newer toolchain.
   export GOTOOLCHAIN=local GOFLAGS='-mod=readonly -modcacherw'
   go mod download

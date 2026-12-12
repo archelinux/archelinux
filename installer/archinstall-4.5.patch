@@ -26,7 +26,7 @@ index 1196d47..0df53ca 100644
  			group,
 diff --git a/archinstall/default_profiles/desktops/swayx.py b/archinstall/default_profiles/desktops/swayx.py
 new file mode 100644
-index 0000000..71ff8c9
+index 0000000..4f24380
 --- /dev/null
 +++ b/archinstall/default_profiles/desktops/swayx.py
 @@ -0,0 +1,23 @@
@@ -52,7 +52,7 @@ index 0000000..71ff8c9
 +
 +	@override
 +	def preview_text(self) -> str:
-+		return 'type\nSwayFX, Arche keys and bar\n\nlogin\ntuigreet\n\n' + self.packages_text()
++		return 'type\nSwayFX with archelinux keys and bar\n\nlogin\ntuigreet\n\n' + self.packages_text()
 diff --git a/archinstall/default_profiles/profile.py b/archinstall/default_profiles/profile.py
 index 963e0ec..62996c7 100644
 --- a/archinstall/default_profiles/profile.py

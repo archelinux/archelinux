@@ -29,13 +29,13 @@ LEGACY_DESKTOP_TOOLS = ('arche-swayfx', 'sway')
 # Login shell for new accounts: label, path, packages.
 SHELLS = {
     'zsh': ('Zsh with Oh My Zsh, the bureau theme, autosuggestions and syntax highlighting (default)', '/bin/zsh', ['arche-zsh']),
-    'zsh-plain': ('Zsh without a framework, with the Arche directory and environment hooks', '/bin/zsh', ['zsh', 'zsh-completions']),
-    'bash': ('Bash with completion and the Arche directory and environment hooks', '/bin/bash', ['bash-completion']),
-    'fish': ('Fish with the Arche directory and environment hooks', '/usr/bin/fish', ['fish']),
+    'zsh-plain': ('Zsh without a framework, with the archelinux directory and environment hooks', '/bin/zsh', ['zsh', 'zsh-completions']),
+    'bash': ('Bash with completion and the archelinux directory and environment hooks', '/bin/bash', ['bash-completion']),
+    'fish': ('Fish with the archelinux directory and environment hooks', '/usr/bin/fish', ['fish']),
 }
 DEFAULT_SHELL = 'zsh'
 SHELL_NAMES = {'zsh': 'Zsh with Oh My Zsh', 'zsh-plain': 'Zsh', 'bash': 'Bash', 'fish': 'Fish'}
-FISH_CONFIG = '''# Interactive-only Arche hooks. Add your own settings below.
+FISH_CONFIG = '''# Interactive-only archelinux hooks. Add your own settings below.
 if status is-interactive
     command -q nvim; and set -gx EDITOR nvim
     command -q fd; and set -gx FZF_DEFAULT_COMMAND 'fd --type f --hidden --exclude .git'
@@ -249,14 +249,14 @@ async def select_tools(preset):
 
 def normalize_tools(tools):
     if not isinstance(tools, list) or not all(isinstance(name, str) for name in tools):
-        raise ValueError('Invalid Arche software selection')
+        raise ValueError('Invalid archelinux software selection')
     aliases = {'bun-bin': 'bun', 'basedpyright-bin': 'basedpyright', 'alacritty': 'foot'}
     return list(dict.fromkeys(aliases.get(name, name) for name in tools))
 
 
 def validate_tools(tools):
     if not isinstance(tools, list) or any(name not in TOOLS for name in tools):
-        raise ValueError('Invalid Arche software selection')
+        raise ValueError('Invalid archelinux software selection')
 
 
 def root_layout_error(layout):
@@ -278,7 +278,7 @@ def root_layout_error(layout):
         volumes.extend(layout.lvm_config.get_all_volumes())
     roots = [vol for vol in volumes if vol.status != ModificationStatus.DELETE and vol.is_root()]
     if len(roots) != 1 or roots[0].fs_type not in (FilesystemType.XFS, FilesystemType.BTRFS, FilesystemType.EXT4):
-        return 'Archelinux needs one XFS, Btrfs or ext4 root filesystem mounted at /.'
+        return 'archelinux needs one XFS, Btrfs or ext4 root filesystem mounted at /.'
     return None
 
 

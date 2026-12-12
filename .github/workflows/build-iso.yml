@@ -64,6 +64,13 @@ jobs:
               install -m644 tests/agent-workflows.sh "$target/root/arche-agent-workflows.sh"
               arch-chroot "$target" bash /root/arche-agent-workflows.sh
             '
+      - name: Pack the packages built with this ISO
+        run: tar -cf local-repo.tar -C pkgs local-repo
+      - uses: actions/upload-artifact@v4
+        with:
+          name: archelinux-packages
+          path: local-repo.tar
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: archelinux-iso
@@ -78,11 +85,20 @@ jobs:
         with:
           name: archelinux-iso
           path: out
+      # Releases install from the signed channel; other runs test the packages from this commit.
+      - uses: actions/download-artifact@v4
+        if: github.event_name != 'workflow_dispatch'
+        with:
+          name: archelinux-packages
       - name: Boot the candidate and install the recommended workspace
         run: |
+          if [[ -f local-repo.tar ]]; then
+            tar -xf local-repo.tar
+            export ARCHE_TEST_LOCAL_REPO="$PWD/local-repo"
+          fi
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils ovmf
-          sudo python3 tests/qemu/guided.py out/*.iso /tmp/arche-guest
+          sudo --preserve-env=ARCHE_TEST_LOCAL_REPO python3 tests/qemu/guided.py out/*.iso /tmp/arche-guest
       - uses: actions/upload-artifact@v4
         if: always()
         with:

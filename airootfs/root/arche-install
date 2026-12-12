@@ -19,7 +19,7 @@ validate_partition() {
   [[ -b $1 && $(lsblk -dnro TYPE "$1") == part ]] || fail "Not a partition: $1"
   [[ $(lsblk -dnro PKNAME "$1") == "$(basename "$DISK")" ]] || fail "$1 is not on $DISK"
   ! findmnt -rn -S "$1" >/dev/null || fail "$1 is mounted; unmount it first"
-  ! swapon --noheadings --raw --show=NAME | grep -Fxq "$1" || fail "$1 is active swap"
+  ! grep -Fxq "$1" <<< "$(swapon --noheadings --raw --show=NAME)" || fail "$1 is active swap"
 }
 format_partitions() {
   mkfs.xfs -f -m reflink=1,crc=1 -i size=512 -d agcount=16 "$ROOT_PARTITION"
@@ -43,7 +43,7 @@ setup_bootloader() {
     printf 'default arche-zen.conf\ntimeout 2\neditor no\n' > "$CHROOT/boot/loader/loader.conf"
     for kernel in zen lts; do
       cat > "$CHROOT/boot/loader/entries/arche-$kernel.conf" <<ENTRY
-title Arche Linux ($kernel)
+title archelinux ($kernel)
 linux /vmlinuz-linux-$kernel
 initrd /initramfs-linux-$kernel.img
 options root=UUID=$uuid rw rootflags=logbufs=8,logbsize=256k,allocsize=64M
@@ -56,13 +56,13 @@ ENTRY
     cat > "$CHROOT/etc/grub.d/09_arche" <<GRUB
 #!/bin/sh
 cat <<'ENTRIES'
-menuentry 'Arche Linux (Zen)' {
+menuentry 'archelinux (Zen)' {
   insmod xfs
   search --no-floppy --fs-uuid --set=root $uuid
   linux /boot/vmlinuz-linux-zen root=UUID=$uuid rw rootflags=logbufs=8,logbsize=256k,allocsize=64M
   initrd /boot/initramfs-linux-zen.img
 }
-menuentry 'Arche Linux (LTS)' {
+menuentry 'archelinux (LTS)' {
   insmod xfs
   search --no-floppy --fs-uuid --set=root $uuid
   linux /boot/vmlinuz-linux-lts root=UUID=$uuid rw rootflags=logbufs=8,logbsize=256k,allocsize=64M
@@ -110,7 +110,7 @@ partition_unattended() {
   local device
   while read -r device; do
     ! findmnt -rn -S "$device" >/dev/null || fail "$device is mounted"
-    ! swapon --noheadings --raw --show=NAME | grep -Fxq "$device" || fail "$device is swap"
+    ! grep -Fxq "$device" <<< "$(swapon --noheadings --raw --show=NAME)" || fail "$device is swap"
   done < <(lsblk -nrpo NAME "$DISK")
   (( $(blockdev --getsize64 "$DISK") >= 19327352832 )) || fail 'Disk needs at least 18 GiB'
   printf 'label: gpt\nsize=1GiB,type=U\ntype=L\n' | sfdisk --wipe always "$DISK"
@@ -129,7 +129,7 @@ main() {
   pacman-key --init
   pacman-key --populate archlinux
   arche-enable-rolling
-  echo 'Arche Linux: XFS, Zen + LTS, ZRAM, terminal and agent tools.'
+  echo 'archelinux: XFS, Zen + LTS, ZRAM, terminal and agent tools.'
   lsblk -o NAME,SIZE,TYPE,FSTYPE,MOUNTPOINTS
   if [[ $UNATTENDED == false ]]; then ask DISK 'Target disk (absolute /dev/ path): '; fi
   [[ -b $DISK && $(lsblk -dnro TYPE "$DISK") == disk ]] || fail 'Invalid disk'
@@ -183,7 +183,7 @@ main() {
   prepare_user_skeleton
   cp /etc/pacman.conf "$CHROOT/etc/pacman.conf"
   install -Dm644 /etc/os-release "$CHROOT/etc/os-release"
-  printf 'Arche Linux \n' > "$CHROOT/etc/issue"
+  printf 'archelinux \n' > "$CHROOT/etc/issue"
   printf '%s\n' "$HOST_NAME" > "$CHROOT/etc/hostname"
   printf 'LANG=%s\n' "$LOCALE" > "$CHROOT/etc/locale.conf"
   printf '%s UTF-8\n' "$LOCALE" >> "$CHROOT/etc/locale.gen"
@@ -213,7 +213,7 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
   for arg in "$@"; do
     if [[ $arg == --unattended ]]; then main "$@"; exit; fi
   done
-  [[ -f /usr/share/arche/installer/archinstall/arche.py ]] || fail 'Missing Archelinux installer runtime'
+  [[ -f /usr/share/arche/installer/archinstall/arche.py ]] || fail 'Missing archelinux installer runtime'
   pacman-key --init
   pacman-key --populate archlinux
   export PYTHONPATH=/usr/share/arche/installer

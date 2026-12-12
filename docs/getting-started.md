@@ -1,6 +1,6 @@
 # Getting started
 
-[Back to Archelinux](../README.md)
+[Back to archelinux](../README.md)
 
 ## Before you download
 
@@ -8,14 +8,16 @@ The recommended system is a keyboard-driven Sway desktop with Zsh, Oh My Zsh, Ne
 
 ## Install
 
-The ISO starts the guided archinstall installer on TTY1. The rolling installer enables the signed stable channel at the end of setup. After your first login, run `sudo pacman -Syu` to update the installed system.
+The ISO starts the guided archelinux installer on TTY1. The rolling installer enables the signed stable channel at the end of setup. After your first login, run `sudo pacman -Syu` to update the installed system.
 
 1. Download and verify the signed ISO as instructed on its release page, then write it to installation media.
-2. Boot the console and connect to the network. Ethernet uses DHCP. For Wi-Fi, open `iwctl`, run `device list`, then run `station wlan0 scan`, `station wlan0 get-networks` and `station wlan0 connect "Your SSID"` with the device name from the list. Type `exit` to return to the console. The default install copies saved Wi-Fi profiles to the new system. Choose another mode under **Network configuration** for fresh DHCP or manual addressing.
-3. Open **Arche software** to keep the recommended SwayFX workspace or toggle individual tools with Space. SwayFX supplies nine-pixel window corners and terminal background blur. For stock Sway, clear **arche-swayfx** and select **sway**. Both compositors use a slim mauve focus outline, small gaps and a floating Waybar panel. Optional tools include **github-cli** (`gh`), **yazi** (terminal file manager and removable drive controls), **btop** (system monitor) and **paru** (AUR helper). For unread GitHub PRs and issues on the Sway bar, select **arche-waybar-github**, then run `gh auth login` after login. If your token needs notification access, run `gh auth refresh -h github.com -s notifications`. Hover for thread titles or click to open your inbox. Choose **spotify** for the desktop app from Flathub or **spotify-player** for the terminal client (Spotify Premium required). You can select both. Choose **firefox** for Mozilla Firefox or **google-chrome** for Google Chrome Stable. Chrome is installed through the Flathub wrapper, which fetches Google's binary. Update Chrome with `flatpak update`. Clear the list for a console system. Selecting Sway includes its terminal, launcher, bar, lock, media controls and region screenshots (`grim -g "$(slurp)" - | wl-copy --type image/png`). Select other packages in **Additional packages**.
-4. New accounts start in Zsh with Oh My Zsh, the `bureau` theme and the shell plugins described below. Edit `~/.zshrc` to personalize them.
-5. In **Disk configuration**, select the target and layout. Archelinux uses XFS for the root filesystem. UEFI uses a separate FAT32 EFI partition. Configure LUKS encryption here if wanted and retain your passphrase. The installer does not choose a target disk for you.
-6. Review kernels, bootloader, networking, locale, time zone and authentication. Check the final configuration and selected disk before confirming. Formatting erases the selected partitions.
+2. Boot the console and connect to the network. Ethernet uses DHCP. For Wi-Fi, open `iwctl`, run `device list`, then run `station wlan0 scan`, `station wlan0 get-networks` and `station wlan0 connect "Your SSID"` with the device name from the list. Type `exit` to return to the console. The default install copies saved Wi-Fi profiles to the new system. Choose another mode under **Network** for fresh DHCP or manual addressing.
+3. Open **Profile** to choose the desktop. **Sway**, the default, is SwayFX with the archelinux configuration: Alt+Return terminal, Alt+D launcher, Alt+h/j/k/l focus, Alt+1–9 workspaces, Foot, Fuzzel, Mako, Waybar, screen locking, media keys and region screenshots (`grim -g "$(slurp)" - | wl-copy --type image/png`). Every other desktop archinstall offers, such as GNOME, KDE Plasma, Hyprland or niri, installs as it does on Arch, with its own greeter and default configuration. Choose **Minimal** for a console system.
+4. Open **Software** to toggle tools with Space. Optional tools include **github-cli** (`gh`), **yazi** (terminal file manager and removable drive controls), **btop** (system monitor) and **paru** (AUR helper). For unread GitHub PRs and issues on the Sway bar, select **arche-waybar-github**, then run `gh auth login` after login. If your token needs notification access, run `gh auth refresh -h github.com -s notifications`. Hover for thread titles or click to open your inbox. Choose **spotify** for the desktop app from Flathub or **spotify-player** for the terminal client (Spotify Premium required). You can select both. Choose **firefox** for Mozilla Firefox or **google-chrome** for Google Chrome Stable. Chrome is installed through the Flathub wrapper, which fetches Google's binary. Update Chrome with `flatpak update`. Select other packages in **Packages**.
+5. Open **Shell** to choose the login shell for new accounts: Zsh with Oh My Zsh (default: the `bureau` theme and the plugins described below), plain Zsh, Bash or Fish. Each one gets `cd` with zoxide jumping and direnv. Edit `~/.zshrc`, `~/.bashrc` or `~/.config/fish/config.fish` to personalize it.
+6. In **Disks**, select the target and layout, then the root filesystem: XFS (default), Btrfs or ext4. With Btrfs, the default subvolume layout gets Snapper snapshots every hour and before and after each package update, and the GRUB boot menu lists them so you can boot into an earlier state. Change or turn off snapshots under **Btrfs snapshots**. UEFI uses a separate FAT32 EFI partition. Configure LUKS encryption here if wanted and retain your passphrase. The installer does not choose a target disk for you.
+7. Review kernels, bootloader, networking, locale, time zone and authentication. The default **Bootloader** is the themed GRUB menu with the archelinux boot splash. Choose systemd-boot or Limine, or turn the splash off, under **Bootloader**. Check the final configuration and selected disk before confirming. Formatting erases the selected partitions.
+8. Reboot. The boot menu starts Zen after three seconds. If you enabled encryption, type the passphrase on the boot splash. Sign in on the login screen to start the desktop.
 
 Release signing-key fingerprint:
 
@@ -26,7 +28,7 @@ release notes. The [public key](../keys/archelinux-release.asc) is also in this 
 
 Run `fastfetch` to see system information. The recommended software selection includes Go and Neovim with `gopls` and `gofmt`. On first launch, Neovim downloads LazyVim plugins. Run `:Mason` in Neovim to manage language servers and other editor tools. Keep the internet connection active until setup finishes. Change the default `archevim` colorscheme in `~/.config/nvim/lua/plugins/colors.lua`.
 
-## Desktop controls
+## Sway controls
 
 - Click the Waybar network indicator to open `iwctl`. On Arch, users in `wheel` or `network` can control iwd.
 - Click the volume indicator to open Wiremix in Foot. Right-click to toggle mute or scroll to change the volume.
@@ -59,7 +61,7 @@ For paired brackets and quotes, add `autopair` to `plugins=(...)` in `~/.zshrc`.
 
 ## Agent workflows
 
-In **Arche software**, filter for `agent workflows` and select the tools you want. All are optional. The existing **tmux** choice also works for parallel sessions. On an installed system, update with `sudo pacman -Syu` and pass the selected package names to `sudo pacman -S`.
+In **Software**, filter for `agents` and select the tools you want. All are optional. The existing **tmux** choice also works for parallel sessions. On an installed system, update with `sudo pacman -Syu` and pass the selected package names to `sudo pacman -S`.
 
 | Package | What to do with it |
 | --- | --- |
@@ -80,7 +82,7 @@ For a dedicated transcript search tool, see [CASS upstream](https://github.com/D
 
 On an installed system with the stable channel enabled, run `sudo pacman -Syu` to update Arch and archelinux packages together. If your 2.0.0 installation still uses the bundled repository, follow the one-time channel setup in [Rolling updates](rolling-updates.md).
 
-Choose the LTS entry from the boot menu if you need an alternative to Zen.
+To start the LTS kernel, open **Advanced options for archelinux** in the boot menu. Press E on an entry to edit its kernel parameters for one boot, for example to remove `quiet splash` while troubleshooting.
 TTY2–6 provide console access independently of the desktop.
 
 For a package with an older version still in the local cache:

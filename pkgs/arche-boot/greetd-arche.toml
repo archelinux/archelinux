@@ -1,0 +1,7 @@
+# archelinux login screen. The look lives in /etc/greetd/tuigreet.toml.
+[terminal]
+vt = 1
+
+[default_session]
+user = "greeter"
+command = "tuigreet --config /etc/greetd/tuigreet.toml"

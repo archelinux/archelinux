@@ -23,7 +23,7 @@ body:
       description: Mark each feature working, limited, failed, or untested.
       value: |
         Install and boot:
-        SwayFX desktop:
+        Sway desktop:
         Suspend and resume:
         Dock and external displays:
         Screen sharing:

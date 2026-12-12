@@ -1,0 +1,85 @@
+#!/bin/sh
+# Show, compare or restore the archelinux Sway default configuration files.
+# The defaults are suggestions: your files in ~/.config always win.
+set -eu
+
+skel=${ARCHE_SKEL:-/usr/share/arche/skel}/.config
+config=${XDG_CONFIG_HOME:-$HOME/.config}
+apps='sway waybar foot fuzzel mako'
+
+usage() {
+    cat <<EOF
+usage: arche-defaults list
+       arche-defaults path APP     print where the defaults for APP live
+       arche-defaults diff APP     compare your files with a fresh copy
+       arche-defaults reset APP    back up your files and restore a fresh copy
+
+APP is one of: $apps
+EOF
+}
+
+known() {
+    for app in $apps; do
+        [ "$app" = "$1" ] && return 0
+    done
+    echo "arche-defaults: unknown application: $1 (one of: $apps)" >&2
+    exit 2
+}
+
+defaults_path() {
+    case $1 in
+        sway) echo /usr/share/arche/sway/config ;;
+        *) echo "$skel/$1" ;;
+    esac
+}
+
+state() {
+    if [ ! -e "$config/$1" ]; then
+        echo missing
+    elif diff -rq "$skel/$1" "$config/$1" >/dev/null 2>&1; then
+        echo default
+    else
+        echo changed
+    fi
+}
+
+case ${1:-} in
+    list)
+        for app in $apps; do
+            printf '%-8s %-8s %s\n' "$app" "$(state "$app")" "$(defaults_path "$app")"
+        done
+        ;;
+    path)
+        [ $# -eq 2 ] || { usage >&2; exit 2; }
+        known "$2"
+        defaults_path "$2"
+        ;;
+    diff)
+        [ $# -eq 2 ] || { usage >&2; exit 2; }
+        known "$2"
+        if [ ! -e "$config/$2" ]; then
+            echo "$config/$2 does not exist; arche-defaults reset $2 creates it."
+            exit 1
+        fi
+        diff -ru "$skel/$2" "$config/$2"
+        ;;
+    reset)
+        [ $# -eq 2 ] || { usage >&2; exit 2; }
+        known "$2"
+        mkdir -p "$config"
+        if [ -e "$config/$2" ]; then
+            backup=$config/$2.bak-$(date +%Y%m%d-%H%M%S)
+            mv -- "$config/$2" "$backup"
+            echo "Moved your $2 configuration to $backup"
+        fi
+        cp -R -- "$skel/$2" "$config/$2"
+        echo "Restored $config/$2"
+        ;;
+    -h | --help | help)
+        usage
+        ;;
+    *)
+        usage >&2
+        exit 2
+        ;;
+esac

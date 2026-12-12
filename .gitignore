@@ -11,3 +11,7 @@
 __pycache__/
 
 /airootfs/usr/share/arche/installer/
+
+# Boot artwork staged from the arche-boot-theme package
+/grub/themes/
+/syslinux/splash.png

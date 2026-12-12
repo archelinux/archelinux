@@ -17,6 +17,16 @@ if grep -q linux-zen "$work/boot-files"; then exit 1; fi
 fsck.erofs --extract="$work/hostname" --path=/etc/hostname "$work/root.erofs"
 cmp "$root/airootfs/etc/hostname" "$work/hostname"
 
+# Every packaged file under /usr must match the checksum pacman recorded; this
+# catches an image tool that damages files while packing the root image.
+fsck.erofs --extract="$work/root" "$work/root.erofs" >/dev/null
+damaged=$(pacman --root "$work/root" --dbpath "$work/root/var/lib/pacman" -Qkkq 2>/dev/null \
+  | awk -v usr=" $work/root/usr/" 'index($0, usr)' || true)
+if [[ -n $damaged ]]; then
+  printf 'Files in the image differ from their packages:\n%s\n' "$damaged" >&2
+  exit 1
+fi
+
 mkdir "$work/db"
 cat > "$work/pacman.conf" <<CFG
 [options]

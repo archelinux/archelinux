@@ -1,8 +1,11 @@
 """Archelinux choices for the archinstall guided workflow."""
 from configparser import ConfigParser
+from pathlib import Path
 import shutil
 import subprocess
+import sys
 
+from archinstall.lib.log import logger
 from archinstall.lib.menu.helpers import Selection
 from archinstall.tui.menu_item import MenuItem, MenuItemGroup
 from archinstall.tui.result import ResultType
@@ -15,44 +18,66 @@ BROWSER_DEFAULTS = {
     'google-chrome': ('com.google.Chrome.desktop', '/usr/local/bin/arche-chrome'),
 }
 
-# Sway's key bindings, bar and session hooks use these companions.
-SWAY_SESSION = 'foot fuzzel mako swaybg waybar python iproute2 swayidle swaylock xorg-xwayland xdg-desktop-portal-wlr xdg-desktop-portal-gtk grim slurp wl-clipboard librsvg brightnessctl wireplumber playerctl pipewire pipewire-pulse pipewire-alsa ttf-jetbrains-mono-nerd ttf-nerd-fonts-symbols-mono noto-fonts noto-fonts-emoji'.split()
+# Sway is the one desktop archelinux configures (SwayFX with our keys and bar).
+# It replaces archinstall's stock Sway profile, which is never offered; the
+# other stock desktop profiles install exactly as upstream.
+SWAYX = 'Sway'
+SWAYX_PACKAGES = ['arche-swayfx', 'xdg-desktop-portal-wlr', *DESKTOP_CONTROLS, *'foot fuzzel mako swaybg waybar python iproute2 swayidle swaylock xorg-xwayland xdg-desktop-portal-gtk grim slurp wl-clipboard librsvg brightnessctl wireplumber playerctl pipewire pipewire-pulse pipewire-alsa ttf-jetbrains-mono-nerd ttf-nerd-fonts-symbols-mono noto-fonts noto-fonts-emoji'.split()]
+# Skel entries that configure the archelinux Sway session; other desktops never get them.
+SWAYX_SKEL = {'.config/sway', '.config/waybar', '.config/foot', '.config/fuzzel', '.config/mako', '.zprofile', '.bash_profile'}
+# 2.0 configurations listed the desktop among the tools.
+LEGACY_DESKTOP_TOOLS = ('arche-swayfx', 'sway')
+# Login shell for new accounts: label, path, packages.
+SHELLS = {
+    'zsh': ('Zsh with Oh My Zsh, the bureau theme, autosuggestions and syntax highlighting (default)', '/bin/zsh', ['arche-zsh']),
+    'zsh-plain': ('Zsh without a framework, with the archelinux directory and environment hooks', '/bin/zsh', ['zsh', 'zsh-completions']),
+    'bash': ('Bash with completion and the archelinux directory and environment hooks', '/bin/bash', ['bash-completion']),
+    'fish': ('Fish with the archelinux directory and environment hooks', '/usr/bin/fish', ['fish']),
+}
+DEFAULT_SHELL = 'zsh'
+SHELL_NAMES = {'zsh': 'Zsh with Oh My Zsh', 'zsh-plain': 'Zsh', 'bash': 'Bash', 'fish': 'Fish'}
+FISH_CONFIG = '''# Interactive-only archelinux hooks. Add your own settings below.
+if status is-interactive
+    command -q nvim; and set -gx EDITOR nvim
+    command -q fd; and set -gx FZF_DEFAULT_COMMAND 'fd --type f --hidden --exclude .git'
+    command -q zoxide; and zoxide init --cmd cd fish | source
+    command -q direnv; and direnv hook fish | source
+end
+'''
 ALWAYS_INSTALLED = [
-    'arche-workspace-defaults', 'arche-maintenance', 'arche-zsh', 'iwd', 'fastfetch',
+    'arche-workspace-defaults', 'arche-maintenance', 'iwd', 'fastfetch',
     'android-tools', 'android-udev', 'libmtp',
 ]
 TOOLS = {
-    'arche-base': 'Full system profile: Zen and LTS kernels and headers, base-devel, firmware and XFS tuning',
-    'arche-tui-stack': 'Full terminal desktop: Sway, Foot, tmux, Neovim, language servers and CLI tools',
-    'arche-agentic-core': 'Developer runtimes: Python, Go, uv, Bun, cargo-binstall, ast-grep and tree-sitter CLI',
-    'arche-agent-desktop': 'Detachable graphical desktops for local computer-use agents',
-    'arche-cuda': 'NVIDIA bundle: full base profile, open DKMS driver, CUDA and cuDNN (large Arch downloads)',
-    'sway': 'Arche tiling desktop with Foot, Fuzzel, Waybar, audio, screen sharing and locking',
-    'arche-swayfx': 'Sway workspace with backdrop blur and rounded window corners (replaces stock Sway)',
-    'tmux': 'Terminal multiplexer', 'neovim': 'LazyVim editor with the archevim colorscheme (first launch downloads plugins)',
+    'arche-base': 'Zen and LTS kernels, base-devel, firmware',
+    'arche-tui-stack': 'Sway, Foot, tmux, Neovim, CLI tools',
+    'arche-agentic-core': 'Python, Go, uv, Bun, ast-grep',
+    'arche-agent-desktop': 'Desktops for computer-use agents',
+    'arche-cuda': 'NVIDIA open driver, CUDA, cuDNN',
+    'tmux': 'Terminal multiplexer', 'neovim': 'LazyVim, archevim colours',
     'foot': 'Wayland terminal',
     'bat': 'File viewer with syntax highlighting', 'eza': 'Directory listings',
     'ripgrep': 'Search file contents', 'fd': 'Find files', 'fzf': 'Fuzzy finder',
     'zoxide': 'Directory jumping', 'direnv': 'Per-project environments',
     'git': 'Version control', 'git-delta': 'Readable terminal diffs',
     'lazygit': 'Interactive Git client', 'github-cli': 'GitHub CLI (gh)',
-    'arche-waybar-github': 'GitHub PR and issue notifications for Waybar (includes gh)',
-    'yazi': 'Terminal file manager with removable drive controls', 'btop': 'Interactive system monitor',
-    'firefox': 'Mozilla Firefox (Arch package)',
-    'google-chrome': 'Google Chrome Stable (Google binary via Flathub)',
-    'spotify': 'Spotify desktop app (Flathub)',
-    'spotify-player': 'Terminal Spotify client (Premium required)',
+    'arche-waybar-github': 'GitHub notifications in Waybar',
+    'yazi': 'Terminal file manager', 'btop': 'Interactive system monitor',
+    'firefox': 'Web browser',
+    'google-chrome': 'Web browser, Flathub',
+    'spotify': 'Music, Flathub',
+    'spotify-player': 'Spotify in the terminal',
     'jq': 'JSON queries', 'yq': 'YAML queries',
     'wl-clipboard': 'Wayland clipboard', 'xclip': 'X11 clipboard',
-    'paru': 'Arch User Repository helper',
-    'worktrunk': 'Agent workflows: isolate tasks in Git worktrees (wt)',
-    'herdr': 'Agent workflows: manage parallel sessions in a terminal',
-    'lazyagents': 'Agent workflows: browse sessions, manage skills and check usage',
-    'difftastic': 'Agent workflows: review syntax-aware diffs (difft)',
-    'playwright': 'Agent workflows: run browser tests (browser setup is separate)',
-    'openspec': 'Agent workflows: keep specs and acceptance criteria in the project',
-    'beads': 'Agent workflows: track tasks and their dependencies (bd)',
-    'ccusage': 'Agent workflows: report token usage from local session logs',
+    'paru': 'AUR helper',
+    'worktrunk': 'Agents: Git worktrees',
+    'herdr': 'Agents: parallel sessions',
+    'lazyagents': 'Agents: sessions and skills',
+    'difftastic': 'Agents: syntax-aware diffs',
+    'playwright': 'Agents: browser tests',
+    'openspec': 'Agents: project specs',
+    'beads': 'Agents: task tracker',
+    'ccusage': 'Agents: token usage',
     'base-devel': 'Arch package building tools', 'python': 'Python runtime',
     'go': 'Go toolchain',
     'uv': 'Python project manager', 'bun': 'JavaScript runtime',
@@ -63,7 +88,18 @@ TOOLS = {
     'llama.cpp': 'GGUF inference tools', 'cuda': 'NVIDIA compute toolkit',
     'cudnn': 'NVIDIA neural network library', 'nvidia-open-dkms': 'NVIDIA open kernel modules',
 }
-DEFAULT_TOOLS = 'arche-swayfx tmux neovim bat eza ripgrep fd fzf zoxide direnv git git-delta lazygit jq base-devel go'.split()
+DEFAULT_TOOLS = 'tmux neovim bat eza ripgrep fd fzf zoxide direnv git git-delta lazygit jq base-devel go'.split()
+
+# Keep kernel and udev chatter off the screen; errors and the splash still show.
+ROOT_FILESYSTEMS = ('xfs', 'btrfs', 'ext4')
+QUIET_BOOT = ['loglevel=3', 'rd.udev.log_level=3']
+GRUB_THEME_DIR = 'boot/grub/themes/arche'
+GRUB_SETTINGS = {
+    'GRUB_DISTRIBUTOR': '"archelinux"',
+    'GRUB_TIMEOUT': '3',
+    'GRUB_GFXMODE': '"1920x1080,1280x720,auto"',
+    'GRUB_THEME': f'"/{GRUB_THEME_DIR}/theme.txt"',
+}
 
 
 def installation_review(config):
@@ -73,8 +109,7 @@ def installation_review(config):
     disk = config.disk_config
     lines = []
     if disk.config_type == DiskLayoutType.Pre_mount:
-        lines.append(f'Install into the existing XFS mount at {disk.mountpoint}.')
-        lines.append('The existing storage layout determines encryption.')
+        lines.append(f'Mount: {disk.mountpoint}')
     else:
         actions = {'create': 'Create', 'modify': 'Reformat', 'delete': 'Delete', 'existing': 'Keep'}
         for device in disk.device_modifications:
@@ -96,12 +131,15 @@ def installation_review(config):
             for volume in [*encryption.partitions, *encryption.lvm_volumes]:
                 lines.append(f'  Encrypt {volume.mountpoint or volume.dev_path or volume.obj_id}')
         else:
-            lines.append('Installer disk encryption is off.')
+            lines.append('Encryption: off')
 
-    lines.extend(['', 'New accounts use Zsh with Oh My Zsh.',
+    lines.extend(['', f'New accounts use {SHELL_NAMES[chosen_shell(config)]}.',
+                  boot_summary(config),
+                  *(['Snapshots: Snapper, hourly and around package updates' + (', GRUB submenu' if uses_grub(config) else '')]
+                    if snapper_snapshots(config) else []),
                   'Kernels: ' + ', '.join(config.kernels),
                   'Always installed: ' + ', '.join(ALWAYS_INSTALLED),
-                  'Arche tools: ' + (', '.join(config.arche_tools) or 'none')])
+                  'Software: ' + (', '.join(config.arche_tools) or 'none')])
     lines.append(f'Hostname: {config.hostname}   Time zone: {config.timezone}')
     for settings in (config.auth_config, config.network_config, config.bootloader_config, config.profile_config,
                      config.locale_config, config.swap, config.app_config):
@@ -112,16 +150,90 @@ def installation_review(config):
     if config.services:
         lines.append('Enable services: ' + ', '.join(config.services))
     if config.custom_commands:
-        lines.append(f'Run {len(config.custom_commands)} custom post-install commands from the supplied configuration.')
-    lines.append('Packages download from signed Arche and Arch repositories. Selected Flatpaks download from Flathub.')
+        lines.append(f'Custom commands: {len(config.custom_commands)}')
     return '\n'.join(lines)
 
 
+async def select_shell(preset):
+    group = MenuItemGroup([MenuItem(label, value=name) for name, (label, _, _) in SHELLS.items()], sort_items=False)
+    group.set_selected_by_value(preset)
+    result = await Selection(group, header='Login shell for new accounts. Every choice gets the same directory jumping (cd uses zoxide) and per-project environments (direnv).',
+                             allow_skip=True).show()
+    return result.get_value() if result.type_ == ResultType.Selection else preset
+
+
+def parse_shell(args_config):
+    shell = args_config.get('arche_shell', DEFAULT_SHELL)
+    if shell not in SHELLS:
+        raise ValueError(f'Unknown shell {shell!r}; choose one of {", ".join(SHELLS)}')
+    return shell
+
+
+def chosen_shell(config):
+    shell = getattr(config, 'arche_shell', DEFAULT_SHELL)
+    return shell if shell in SHELLS else DEFAULT_SHELL
+
+
+def split_desktop(tools):
+    """Remove 2.0 desktop entries from the tools; report whether there were any."""
+    remaining = [name for name in tools if name not in LEGACY_DESKTOP_TOOLS]
+    return remaining, len(remaining) != len(tools)
+
+
+def swayx_profile_config(gfx_driver=None):
+    """The installer default: the Desktop profile with archelinux's Sway selected."""
+    from archinstall.lib.hardware import GfxDriver
+    from archinstall.lib.models.profile import ProfileConfiguration
+    from archinstall.lib.profile.profiles_handler import profile_handler
+
+    desktop = profile_handler.get_profile_by_name('Desktop')
+    desktop.current_selection = [profile_handler.get_profile_by_name(SWAYX)]
+    return ProfileConfiguration(desktop, gfx_driver or GfxDriver.AllOpenSource)
+
+
+def resolve_profile(args_config, profile_config, legacy_desktop, tools):
+    """Pick the profile for a configuration.
+
+    A profile_config entry, even null, applies as in stock archinstall. 2.0
+    configurations have none and chose the desktop in arche_tools; those
+    with Sway, SwayFX or the terminal bundle get archelinux's Sway, the rest
+    a console system. Without either key the default is archelinux's Sway.
+    """
+    if 'profile_config' in args_config:
+        if not legacy_desktop or SWAYX in desktop_names(profile_config):
+            return profile_config
+        profile = profile_config.profile if profile_config else None
+        if profile and profile.is_desktop_profile():
+            from archinstall.lib.profile.profiles_handler import profile_handler
+
+            profile.current_selection = [profile_handler.get_profile_by_name(SWAYX), *profile.current_selection]
+            return profile_config
+        return swayx_profile_config(profile_config.gfx_driver if profile_config else None)
+    if 'arche_tools' in args_config and not legacy_desktop and 'arche-tui-stack' not in tools:
+        return None
+    return swayx_profile_config()
+
+
+def desktop_names(profile_config):
+    profile = profile_config.profile if profile_config else None
+    return profile.current_selection_names() if profile and profile.is_desktop_profile() else []
+
+
+def swayx_selected(config):
+    return SWAYX in desktop_names(config.profile_config)
+
+
+def arche_login(profile):
+    """Sway on its own always uses the tuigreet login, so the greeter menu stays off."""
+    return bool(profile) and profile.current_selection_names() == [SWAYX]
+
+
 async def select_tools(preset):
-    group = MenuItemGroup([MenuItem(f'{name}  {description}', value=name)
+    width = max(map(len, TOOLS))
+    group = MenuItemGroup([MenuItem(f'{name:<{width}}  {description}', value=name)
                            for name, description in TOOLS.items()], sort_items=False)
     group.set_selected_by_value(preset)
-    result = await Selection(group, header='Space toggles a tool. Sway includes Foot, Fuzzel, Waybar, audio, screen sharing and locking. Clear all selections for a console install.',
+    result = await Selection(group, header='Software',
                              multi=True, enable_filter=True, allow_skip=True, allow_reset=True).show()
     if result.type_ == ResultType.Reset:
         return []
@@ -130,14 +242,14 @@ async def select_tools(preset):
 
 def normalize_tools(tools):
     if not isinstance(tools, list) or not all(isinstance(name, str) for name in tools):
-        raise ValueError('Invalid Arche software selection')
+        raise ValueError('Invalid archelinux software selection')
     aliases = {'bun-bin': 'bun', 'basedpyright-bin': 'basedpyright', 'alacritty': 'foot'}
     return list(dict.fromkeys(aliases.get(name, name) for name in tools))
 
 
 def validate_tools(tools):
     if not isinstance(tools, list) or any(name not in TOOLS for name in tools):
-        raise ValueError('Invalid Arche software selection')
+        raise ValueError('Invalid archelinux software selection')
 
 
 def root_layout_error(layout):
@@ -151,15 +263,15 @@ def root_layout_error(layout):
             ['findmnt', '--noheadings', '--output', 'FSTYPE', '--mountpoint', str(layout.mountpoint)],
             capture_output=True, text=True, check=False,
         )
-        if mounted.returncode == 0 and mounted.stdout.strip() == 'xfs':
+        if mounted.returncode == 0 and mounted.stdout.strip() in ROOT_FILESYSTEMS:
             return None
-        return 'Mount an XFS root filesystem at the installation mountpoint.'
+        return 'Mount an XFS, Btrfs or ext4 root filesystem at the installation mountpoint.'
     volumes = [part for device in layout.device_modifications for part in device.partitions]
     if layout.lvm_config:
         volumes.extend(layout.lvm_config.get_all_volumes())
     roots = [vol for vol in volumes if vol.status != ModificationStatus.DELETE and vol.is_root()]
-    if len(roots) != 1 or roots[0].fs_type != FilesystemType.XFS:
-        return 'Archelinux requires one XFS root filesystem mounted at /.'
+    if len(roots) != 1 or roots[0].fs_type not in (FilesystemType.XFS, FilesystemType.BTRFS, FilesystemType.EXT4):
+        return 'archelinux needs one XFS, Btrfs or ext4 root filesystem mounted at /.'
     return None
 
 
@@ -172,16 +284,62 @@ def selected_browser(config):
     return None
 
 
+def bootloader_name(config):
+    settings = config.bootloader_config
+    return settings.bootloader.value if settings else None
+
+
+def themed_splash(config):
+    settings = config.bootloader_config
+    return bool(settings and settings.plymouth and settings.plymouth.value == 'arche')
+
+
+def uses_grub(config):
+    return bootloader_name(config) == 'Grub'
+
+
+def boot_summary(config):
+    loader = bootloader_name(config)
+    if not loader or loader == 'No bootloader':
+        return 'Boot: no bootloader is installed.'
+    parts = [f'Boot: {loader}' + (' with the archelinux menu theme' if uses_grub(config) else '')]
+    parts.append('archelinux splash' if themed_splash(config) else 'text boot messages')
+    if login_screen(config):
+        parts.append('tuigreet login screen')
+    return ', '.join(parts) + '.'
+
+
+def snapper_snapshots(config):
+    """True when the installer sets up Snapper on a default Btrfs layout."""
+    disk = getattr(config, 'disk_config', None)
+    if disk is None or not disk.has_default_btrfs_vols():
+        return False
+    snapshots = disk.btrfs_options.snapshot_config if disk.btrfs_options else None
+    return snapshots is not None and snapshots.snapshot_type.value == 'Snapper'
+
+
+def login_screen(config):
+    """Sway gets the tuigreet login unless the profile names another greeter."""
+    return swayx_selected(config) and not config.profile_config.greeter
+
+
 def package_plan(config):
     validate_tools(config.arche_tools)
     tools = ['flatpak' if name in FLATHUB_APPS else name for name in config.arche_tools]
-    packages = [*ALWAYS_INSTALLED, *tools]
-    if 'arche-swayfx' in packages and 'sway' in packages:
-        packages.remove('sway')
-    sway_session = {'sway', 'arche-swayfx'}.intersection(packages + config.packages)
-    if sway_session:
-        packages.extend(SWAY_SESSION)
-    if sway_session or 'arche-tui-stack' in packages + config.packages:
+    packages = [*ALWAYS_INSTALLED, *SHELLS[chosen_shell(config)][2], *tools]
+    swayx = swayx_selected(config)
+    if swayx:
+        packages.extend(SWAYX_PACKAGES)
+    if snapper_snapshots(config):
+        # Snapshot before and after every pacman transaction, not only hourly.
+        packages.append('snap-pac')
+    if themed_splash(config) or uses_grub(config):
+        packages.append('arche-boot-theme')
+    if uses_grub(config):
+        packages.append('grub')
+    if login_screen(config):
+        packages.append('arche-greeter')
+    if swayx or 'arche-tui-stack' in packages + config.packages:
         packages.extend(DESKTOP_CONTROLS)
     if 'yazi' in packages + config.packages:
         packages.append('udisks2')
@@ -200,6 +358,44 @@ def package_plan(config):
 
 def prepare_channel():
     subprocess.run(['arche-enable-rolling'], check=True)
+
+
+def _styled(code, text):
+    """Text in one of the 16 colours the Linux console shows exactly, plain off a terminal."""
+    return f'\033[{code}m{text}\033[0m' if sys.stdout.isatty() else text
+
+
+def install_banner(log_path):
+    """Open the console phase of the installation with the installer's top line."""
+    width = min(shutil.get_terminal_size((80, 25)).columns, 160)
+    if sys.stdout.isatty():
+        print('\033[2J\033[H', end='')
+    rule = '\u2500' if sys.stdout.isatty() else '-'
+    # From here on, command output and informational lines go to the log file only.
+    logger.quiet = True
+    print('\n'.join([_styled('97', 'archelinux') + _styled('90', '  /  ') + _styled('37', 'install'),
+                     _styled('90', rule * (width - 1)),
+                     _styled('90', 'log ') + _styled('37', str(log_path))]), flush=True)
+
+
+def stage_text(verb, detail=''):
+    """The text of a stage line: the action in bright white, then what it acts on."""
+    return '\n' + _styled('1;97', f'{verb:<12}') + ('  ' + _styled('37', detail) if detail else '')
+
+
+def stage(verb, detail=''):
+    """One line for what the installation is doing now, like a build tool."""
+    print(stage_text(verb, detail), flush=True)
+
+
+def install_result(elapsed):
+    minutes, seconds = divmod(int(elapsed), 60)
+    stage('Installed', f'in {minutes}m {seconds:02d}s')
+
+
+def finish_message(target):
+    """The next command, once the installer exits after a successful installation."""
+    print(_styled('1;97', f'{"Next":<12}') + '  ' + _styled('37', 'reboot'))
 
 
 def configure_browser(target, browser):
@@ -227,10 +423,50 @@ def configure_browser(target, browser):
         mimeapps.write(output, space_around_delimiters=False)
 
 
+def set_shell_variables(path, settings):
+    """Set KEY=value lines in a shell-style file, replacing active or commented entries."""
+    written = set()
+    lines = []
+    for line in path.read_text().splitlines() if path.exists() else []:
+        key = line.lstrip('# \t').split('=', 1)[0].strip()
+        if '=' not in line or key not in settings:
+            lines.append(line)
+        elif key not in written:
+            lines.append(f'{key}={settings[key]}')
+            written.add(key)
+    lines.extend(f'{key}={value}' for key, value in settings.items() if key not in written)
+    path.write_text('\n'.join(lines) + '\n')
+
+
+def configure_boot(installation, config):
+    """Theme GRUB and quiet the boot before archinstall writes the bootloader entries."""
+    target = installation.target
+    for parameter in QUIET_BOOT:
+        if parameter not in installation._kernel_params:
+            installation._kernel_params.append(parameter)
+    if uses_grub(config):
+        theme = target / GRUB_THEME_DIR
+        shutil.copytree(target / 'usr/share/grub/themes/arche', theme, dirs_exist_ok=True)
+        defaults = target / 'etc/default/grub'
+        defaults.parent.mkdir(parents=True, exist_ok=True)
+        set_shell_variables(defaults, GRUB_SETTINGS)
+        # Entries read "archelinux", not "archelinux Linux"; the package hook keeps this after grub updates.
+        installation.arch_chroot('/usr/lib/arche/arche-grub-name')
+
+
+def skip_swayx_skel(skel):
+    """A copytree ignore function that leaves out the Sway session files."""
+    def ignore(directory, names):
+        relative = Path(directory).relative_to(skel)
+        return {name for name in names if (relative / name).as_posix() in SWAYX_SKEL}
+    return ignore
+
+
 def prepare_target(installation, config):
     target = installation.target
     packages = package_plan(config)
     installation.add_additional_packages(packages)
+    configure_boot(installation, config)
     installation.arch_chroot('arche-enable-rolling', peek_output=True)
     apps = [FLATHUB_APPS[name] for name in config.arche_tools if name in FLATHUB_APPS]
     if apps:
@@ -239,14 +475,24 @@ def prepare_target(installation, config):
     browser = selected_browser(config)
     if browser:
         configure_browser(target, browser)
-    shutil.copytree(target / 'usr/share/arche/skel', target / 'etc/skel', dirs_exist_ok=True)
+    skel = target / 'usr/share/arche/skel'
+    shutil.copytree(skel, target / 'etc/skel', dirs_exist_ok=True,
+                    ignore=None if swayx_selected(config) else skip_swayx_skel(skel))
     # /etc/os-release can be a vendor symlink. Replace the link itself.
     identity = target / 'etc/os-release'
     identity.unlink(missing_ok=True)
     shutil.copyfile('/etc/os-release', identity)
-    shutil.copyfile(target / 'usr/share/arche/zshrc', target / 'etc/skel/.zshrc')
-    installation.arch_chroot('useradd -D -s /bin/zsh')
+    shell = chosen_shell(config)
+    if shell == 'zsh':
+        shutil.copyfile(target / 'usr/share/arche/zshrc', target / 'etc/skel/.zshrc')
+    if shell == 'fish':
+        fish = target / 'etc/skel/.config/fish/config.fish'
+        fish.parent.mkdir(parents=True, exist_ok=True)
+        fish.write_text(FISH_CONFIG)
+    installation.arch_chroot('useradd -D -s ' + SHELLS[shell][1])
     installation.enable_service('paccache.timer')
+    if 'arche-greeter' in packages:
+        installation.enable_service('greetd.service')
     if 'bluez' in packages:
         installation.enable_service('bluetooth.service')
 

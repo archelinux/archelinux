@@ -1,0 +1,10 @@
+[Plymouth Theme]
+Name=archelinux
+Description=The Arche mark on black with a quiet progress pulse and a passphrase field
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/arche
+ScriptFile=/usr/share/plymouth/themes/arche/arche.script
+Font=JetBrains Mono 12
+MonospaceFont=JetBrains Mono 12

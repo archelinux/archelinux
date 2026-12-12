@@ -1,0 +1,120 @@
+# archelinux boot splash: the Arche mark, a three-step pulse, a passphrase field and messages.
+
+Window.SetBackgroundTopColor(0, 0, 0);
+Window.SetBackgroundBottomColor(0, 0, 0);
+
+screen.x = Window.GetX();
+screen.y = Window.GetY();
+screen.w = Window.GetWidth();
+screen.h = Window.GetHeight();
+screen.cx = screen.x + screen.w / 2;
+screen.cy = screen.y + screen.h / 2;
+
+# Use the double-size artwork on high-density panels.
+if (screen.w > 2560) {
+  scale = 2;
+  logo_image = Image("logo@2x.png");
+  dot_image = Image("dot@2x.png");
+  entry_image = Image("entry@2x.png");
+} else {
+  scale = 1;
+  logo_image = Image("logo.png");
+  dot_image = Image("dot.png");
+  entry_image = Image("entry.png");
+}
+
+logo = Sprite(logo_image);
+logo_y = screen.cy - logo_image.GetHeight() / 2 - 32 * scale;
+logo.SetPosition(screen.cx - logo_image.GetWidth() / 2, logo_y, 10);
+
+pulse_y = logo_y + logo_image.GetHeight() + 48 * scale;
+pulse_gap = 20 * scale;
+i = 0;
+while (i < 3) {
+  dots[i] = Sprite(dot_image);
+  dots[i].SetPosition(screen.cx + (i - 1) * pulse_gap - dot_image.GetWidth() / 2, pulse_y, 10);
+  dots[i].SetOpacity(0.3);
+  i = i + 1;
+}
+pulse_visible = 1;
+frame = 0;
+
+# The field sprites exist from the start and stay transparent until a prompt arrives.
+prompt_sprite = Sprite();
+box_sprite = Sprite(entry_image);
+text_sprite = Sprite();
+box_sprite.SetOpacity(0);
+
+fun refresh_callback() {
+  global.frame = global.frame + 1;
+  step = Math.Int(global.frame / 15) % 3;
+  n = 0;
+  while (n < 3) {
+    if (global.pulse_visible == 0)
+      global.dots[n].SetOpacity(0);
+    else if (n == step)
+      global.dots[n].SetOpacity(1);
+    else
+      global.dots[n].SetOpacity(0.3);
+    n = n + 1;
+  }
+}
+Plymouth.SetRefreshFunction(refresh_callback);
+
+# Passphrase and question prompts share one field under the mark.
+fun show_field(prompt, text) {
+  global.pulse_visible = 0;
+  top = global.pulse_y - 8 * global.scale;
+
+  label = Image.Text(prompt, 0.75, 0.75, 0.75, 1);
+  global.prompt_sprite.SetImage(label);
+  global.prompt_sprite.SetPosition(global.screen.cx - label.GetWidth() / 2, top, 20);
+  global.prompt_sprite.SetOpacity(1);
+
+  box_top = top + label.GetHeight() + 12 * global.scale;
+  global.box_sprite.SetPosition(global.screen.cx - global.entry_image.GetWidth() / 2, box_top, 20);
+  global.box_sprite.SetOpacity(1);
+
+  value = Image.Text(text, 1, 1, 1, 1);
+  global.text_sprite.SetImage(value);
+  global.text_sprite.SetPosition(global.screen.cx - value.GetWidth() / 2,
+                                 box_top + (global.entry_image.GetHeight() - value.GetHeight()) / 2, 21);
+  global.text_sprite.SetOpacity(1);
+}
+
+fun display_password_callback(prompt, bullets) {
+  if (prompt == "")
+    prompt = "Enter the disk passphrase";
+  stars = "";
+  n = 0;
+  while (n < bullets && n < 32) {
+    stars = stars + "*";
+    n = n + 1;
+  }
+  show_field(prompt, stars);
+}
+
+fun display_question_callback(prompt, entry_text) {
+  show_field(prompt, entry_text);
+}
+
+fun display_normal_callback() {
+  global.prompt_sprite.SetOpacity(0);
+  global.box_sprite.SetOpacity(0);
+  global.text_sprite.SetOpacity(0);
+  global.pulse_visible = 1;
+}
+
+Plymouth.SetDisplayPasswordFunction(display_password_callback);
+Plymouth.SetDisplayQuestionFunction(display_question_callback);
+Plymouth.SetDisplayNormalFunction(display_normal_callback);
+
+# Status messages (for example fsck progress) appear near the bottom edge.
+message_sprite = Sprite();
+fun message_callback(text) {
+  image = Image.Text(text, 0.55, 0.55, 0.55, 1);
+  global.message_sprite.SetImage(image);
+  global.message_sprite.SetPosition(global.screen.cx - image.GetWidth() / 2,
+                                    global.screen.y + global.screen.h - image.GetHeight() - 48 * global.scale, 10);
+}
+Plymouth.SetMessageFunction(message_callback);

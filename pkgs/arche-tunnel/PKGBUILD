@@ -13,9 +13,9 @@ source=('arche-tunnel' 'arche-kill-switch.service' 'arche-tunnel.service' 'requi
         '00-arche-tunnel-wlan.network' '00-arche-tunnel-xray0.netdev' '00-arche-tunnel-xray0.network' 'resolved.conf' 'timesyncd.conf'
         'sysctl.conf' 'iwd-main.conf' 'iwd.service.conf' 'nftables.nft' 'arche-tunnel-remove.hook'
         'arche-tunnel-upgrade.hook' 'tunnel.md')
-sha256sums=('0be7123431a96a8530b92c50b1d65bdae7e16b488baa59a5006058e30dcdf92f' 'e392eea3c961979bbfd01333eae65006fe14e02945ef031cf8f71ae431c4467b'
+sha256sums=('3ba0f545b69531a8f4b3d8e0eba6a0e4bbac4df26123e208fe0d7163b8f70fcd' 'e392eea3c961979bbfd01333eae65006fe14e02945ef031cf8f71ae431c4467b'
             'f3d75c9bee27338325be2b2ca4e41d8ba4469f0dec475192cd76fb4d3a690f8a' '8f8e5b00d38199423a583745e9261339a54af93e2270b3bb60d673d470ee72b1'
-            'c58221de88002e446cdbc9396e7e9e094c347a533da2e703a4a5b0b5f3a0486b' '8bfdc8e1c5faa37f1d167775398499032a32fee0d74b6759bd61a525e7391ebb'
+            '42b3729ba7ea7e340e906d3194d993621565b329a5d8bd14671f59652ffc1e17' '8bfdc8e1c5faa37f1d167775398499032a32fee0d74b6759bd61a525e7391ebb'
             '679b422e73e7be1e44d18513a5edafdd2973286a92c4e8c3cf07c9eccdbb9576' '0694546c6813bec2123207f5fae58058f4a00183fe885db318b77c85f083e553'
             '1978f97c175b2d9ff3949b0e0a2a0e0bacf83df8ebb76eaaeb60f348c61dd6d0' '07c861a08162ed50300617eb762af15d338fbea9fc0aca911e475bd2f87d5736'
             '0515b0bb0b6c0a9d1d2d177b8679acc5678d9254435bce89d7a8a4635deaeef0' '6751148b95b82873e8d7b2bbdb9cef2d0fd2ecf3dfece4d29ddc0a06a193cd6e'

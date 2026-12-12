@@ -263,11 +263,11 @@ assert '"$units/$unit.service.d/arche-kill-switch.conf"' in pkgbuild
 assert 'ln -s ../arche-kill-switch.service "$units/sysinit.target.wants/arche-kill-switch.service"' in pkgbuild
 nftables = ini('nftables.service.conf')
 assert 'Unit' not in nftables, 'no ordering against the kill switch'
-combined = ("/bin/sh -c 'if [ -e /etc/arche-tunnel ]; then exec /usr/bin/nft -f /usr/lib/arche-tunnel/nftables.nft; "
+combined = ("/bin/sh -c 'if [ -e /etc/arche-tunnel/kill-switch.nft ] || [ -e /etc/xray/arche.json ]; then exec /usr/bin/nft -f /usr/lib/arche-tunnel/nftables.nft; "
             "else exec /usr/bin/nft -f /etc/nftables.conf; fi'")
 assert nftables['Service'] == {
     'ExecStart': ['', combined], 'ExecReload': [combined],
-    'ExecStopPost': ["/bin/sh -c '[ ! -e /etc/arche-tunnel ] || exec /usr/bin/nft -f /etc/arche-tunnel/kill-switch.nft'"]}
+    'ExecStopPost': ["/bin/sh -c '[ ! -e /etc/arche-tunnel/kill-switch.nft ] || exec /usr/bin/nft -f /etc/arche-tunnel/kill-switch.nft'"]}
 assert [line for line in (PACKAGE / 'nftables.nft').read_text().splitlines() if not line.startswith('#')] == [
     'include "/etc/nftables.conf"', 'include "/etc/arche-tunnel/kill-switch.nft"']
 assert 'nftables.nft -t "$pkgdir/usr/lib/arche-tunnel"' in pkgbuild
@@ -438,11 +438,58 @@ with tempfile.TemporaryDirectory() as directory:
         assert not (root / path).exists() and not (root / path).is_symlink(), path
     assert not tunnel.configured(root)
     # Any single trace of a configuration counts, including a dangling link.
-    for path in (tunnel.XRAY_CONFIG, 'etc/systemd/network/00-arche-tunnel-xray0.network', tunnel.KILL_SWITCH.parent):
+    for path in (tunnel.XRAY_CONFIG, 'etc/systemd/network/00-arche-tunnel-xray0.network', tunnel.KILL_SWITCH):
         (root / path).parent.mkdir(parents=True, exist_ok=True)
         (root / path).symlink_to('/nonexistent')
         assert tunnel.configured(root), path
         (root / path).unlink()
+    # Files that arche-tunnel did not create do not stop "off", and stay; its own temporary files go.
+    assert run_cli('set', '--root', directory, '-', stdin=BASE)[0] == 0
+    extra, partial = root / 'etc/arche-tunnel/notes.txt', root / 'etc/arche-tunnel/.arche-tunnel-x1y2z3'
+    extra.write_text('mine')
+    partial.write_text('table inet')
+    code, out, err = run_cli('off', '--root', directory)
+    assert code == 0 and 'etc/arche-tunnel' in err and extra.read_text() == 'mine' and not partial.exists()
+    assert not tunnel.configured(root), 'what is left does not count as a tunnel'
+    # "off" interrupted before every step: nothing passes and the computer counts as configured until the
+    # rules file is gone, the tables go after it, and another "off" finishes.
+    live = {name: root / getattr(tunnel, name) for name in ('XRAY_CONFIG', 'KILL_SWITCH')}
+    links = {str(root / path): target for path, target in tunnel.MANAGED_LINKS.items()}
+    for stop_at in range(1, 100):
+        assert run_cli('set', '--root', directory, '-', stdin=BASE)[0] == 0
+        tables, started, steps = 'loaded', [], 0
+
+        def step(*command, **kwargs):
+            global steps
+            steps += 1
+            if steps == stop_at:
+                raise KeyboardInterrupt
+            if command[:2] == ('systemctl', 'start'):
+                started.append(command[2])
+
+        def load(text):
+            global tables
+            step('nft')
+            tables = 'blocked' if 'policy drop' in text else 'none'
+
+        with patch.object(tunnel, 'require_root'), patch.object(tunnel, 'active', return_value=False), \
+                patch.object(tunnel, 'enabled', side_effect=lambda unit: unit != 'iwd.service'), \
+                patch.object(tunnel, 'run', step), patch.object(tunnel, 'load_rules', load), \
+                patch.object(tunnel, 'MANAGED_LINKS', links), patch.object(tunnel, 'XRAY_CONFIG', live['XRAY_CONFIG']), \
+                patch.object(tunnel, 'KILL_SWITCH', live['KILL_SWITCH']), patch.object(Path, 'write_text', return_value=2):
+            try:
+                assert run_cli('off')[0] == 0
+                break
+            except KeyboardInterrupt:
+                assert tables != 'none' or not tunnel.configured(Path('/')), stop_at
+                assert tables == 'blocked' or stop_at == 1 or not tunnel.configured(Path('/')), stop_at
+            stop_at = 0
+            started.clear()
+            assert run_cli('off')[0] == 0
+            assert tables == 'none' and not tunnel.configured(Path('/')) and started == [
+                'systemd-networkd.service', 'systemd-resolved.service', 'systemd-timesyncd.service'], (started, tables)
+    assert 8 < steps < 20, steps
+    extra.unlink()
     # A missing packaged file stops "set" before anything is written.
     (root / 'usr/lib/arche-tunnel/sysctl.conf').unlink()
     code, out, err = run_cli('set', '--root', directory, '-', stdin=BASE)

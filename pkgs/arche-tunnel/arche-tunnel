@@ -430,6 +430,10 @@ def active(unit):
     return subprocess.run(['systemctl', 'is-active', '--quiet', unit], check=False).returncode == 0
 
 
+def enabled(unit):
+    return subprocess.run(['systemctl', 'is-enabled', '--quiet', unit], check=False).returncode == 0
+
+
 def nft_check(text):
     """Have the kernel check the ruleset without applying it (needs root)."""
     with tempfile.NamedTemporaryFile('w', suffix='.nft') as ruleset:
@@ -479,19 +483,33 @@ def _read(path):
 
 
 def unconfigure(root):
-    for path in [*MANAGED_LINKS, XRAY_CONFIG, KILL_SWITCH]:
+    """Delete the configuration. The rules file goes last: until then this
+    computer counts as configured, so an interrupted "off" leaves everything
+    blocked, also after a restart, and "off" can run again."""
+    for path in [*MANAGED_LINKS, XRAY_CONFIG]:
         (root / path).unlink(missing_ok=True)
+    for directory in (XRAY_CONFIG.parent, KILL_SWITCH.parent):
+        # Left by a write that was interrupted; they can hold the server settings.
+        for path in (root / directory).glob('.arche-tunnel-*'):
+            path.unlink(missing_ok=True)
+
+
+def forget(root):
+    """The last step of "off" on disk: from here on no tunnel is configured."""
+    (root / KILL_SWITCH).unlink(missing_ok=True)
     try:
         (root / KILL_SWITCH.parent).rmdir()
     except FileNotFoundError:
         pass
+    except OSError:
+        print(f'arche-tunnel: /{KILL_SWITCH.parent} has files that arche-tunnel did not create; they stay there.', file=sys.stderr)
 
 
 def configured(root):
     """Whether any trace of a tunnel configuration is there. Then the kill
     switch must load, and the network services do not start without it."""
     return any((root / path).exists() or (root / path).is_symlink()
-               for path in (KILL_SWITCH.parent, XRAY_CONFIG, *MANAGED_LINKS))
+               for path in (KILL_SWITCH, XRAY_CONFIG, *MANAGED_LINKS))
 
 
 def stored_server(root):
@@ -652,26 +670,33 @@ def command_off(args):
         require_root()
     if offline:
         unconfigure(root)
+        forget(root)
         print('Tunnel removed. Normal networking starts at the next boot.')
         return
-    was_running = {unit: active(unit) for unit in NETWORK_SERVICES}
+    # Can be interrupted anywhere and run again. Until the rules are deleted,
+    # nothing passes at all, not even DHCP: a network service that restarts
+    # half-way would already use its normal settings, with the host name. An
+    # earlier run may have stopped the services, so enabled ones start as well.
+    start = [unit for unit in NETWORK_SERVICES if active(unit) or enabled(unit)]
+    load_rules(kill_switch(None, 0, 0))
     run('systemctl', 'stop', 'arche-tunnel.service', check=False)
     unconfigure(root)
-    run('systemctl', 'daemon-reload')
+    run('systemctl', 'daemon-reload', check=False)
     # Stopping the kill switch unit stops the network services that require it;
     # they start again below, after the tables are gone, with the normal configuration.
     run('systemctl', 'stop', 'arche-kill-switch.service', check=False)
-    for family in FAMILIES:
-        run('nft', 'delete', 'table', family, TABLE, check=False, quiet=True)
+    forget(root)
+    load_rules(''.join(f'table {family} {TABLE}\ndelete table {family} {TABLE}\n' for family in FAMILIES))
     # networkd leaves netdevs it created when their file is gone.
     run('ip', 'link', 'delete', TUN, check=False, quiet=True)
     for key in ('all', 'default'):
-        Path(f'/proc/sys/net/ipv6/conf/{key}/disable_ipv6').write_text('0\n')
-        for name in ('arp_ignore', 'arp_announce'):
-            Path(f'/proc/sys/net/ipv4/conf/{key}/{name}').write_text('0\n')
-    for unit in NETWORK_SERVICES:
-        if was_running[unit]:
-            run('systemctl', 'start', unit, check=False)
+        for name in (f'ipv6/conf/{key}/disable_ipv6', f'ipv4/conf/{key}/arp_ignore', f'ipv4/conf/{key}/arp_announce'):
+            try:
+                Path('/proc/sys/net', name).write_text('0\n')
+            except OSError:
+                pass  # no IPv6 in this kernel
+    for unit in start:
+        run('systemctl', 'start', unit, check=False)
     print('Tunnel off. Traffic now goes out directly, and the network can see where it goes.')
 
 

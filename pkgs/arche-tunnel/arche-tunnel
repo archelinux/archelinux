@@ -479,6 +479,13 @@ def enabled(unit):
     return subprocess.run(['systemctl', 'is-enabled', '--quiet', unit], check=False).returncode == 0
 
 
+def stop(*units):
+    """One at a time: when one of several units does not exist, systemctl leaves all of them running."""
+    for unit in units:
+        if run('systemctl', 'stop', unit, check=False, quiet=True).returncode and active(unit):
+            raise SystemExit(f'arche-tunnel: cannot stop {unit}. Everything stays blocked; run the same command again.')
+
+
 def nft_check(text):
     """Have the kernel check the ruleset without applying it (needs root)."""
     with tempfile.NamedTemporaryFile('w', suffix='.nft') as ruleset:
@@ -624,16 +631,19 @@ def command_set(args):
     apply_sysctls(root)
     was_running = {unit: active(unit) for unit in NETWORK_SERVICES}
     others = [unit for unit in OTHER_MANAGERS if active(unit)]
-    run('systemctl', 'stop', 'arche-tunnel.service', *NETWORK_SERVICES, *others, check=False)
+    # networkd last: its sockets would start it again while the others stop.
+    stop('arche-tunnel.service', *others, *reversed(NETWORK_SERVICES))
     reset_interfaces()
     run('systemctl', 'daemon-reload')
     # Containers get the limits in containers.conf from the service that starts them.
-    run('systemctl', 'try-restart', *CONTAINER_SERVICES, check=False)
+    for unit in CONTAINER_SERVICES:
+        if active(unit):
+            run('systemctl', 'restart', unit, check=False)
     # Loads the complete kill switch from the files just written.
     run('systemctl', 'restart', 'arche-kill-switch.service')
     for unit in NETWORK_SERVICES:
         if was_running[unit] or unit in ('systemd-networkd.service', 'systemd-resolved.service'):
-            run('systemctl', 'start', unit)
+            run('systemctl', 'restart', unit)
     run('systemctl', 'restart', 'arche-tunnel.service')
     print(f'Tunnel on: all traffic goes to {summary(server)}.')
     print('The kill switch is active. Check with: arche-tunnel status')
@@ -804,7 +814,7 @@ def command_off(args):
                          'run "arche-tunnel off" again when the disk can be written.')
     run('systemctl', 'daemon-reload', check=False)
     # They start again below, after the tables are gone, with the normal configuration.
-    run('systemctl', 'stop', 'arche-tunnel.service', *NETWORK_SERVICES, 'arche-kill-switch.service', check=False)
+    stop('arche-tunnel.service', *reversed(NETWORK_SERVICES), 'arche-kill-switch.service')
     # Nothing may link the time with the tunnel to the host name that DHCP sends
     # next: no address, and no connection that would try to go on directly.
     # networkd leaves netdevs it created when their file is gone.

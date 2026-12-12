@@ -577,6 +577,10 @@ arche-tunnel test --wait 90
 '''
 
 TURN_OFF = r'''
+# From here to the end of "runtime-set" iwd is not installed, as on a computer without Wi-Fi.
+systemctl stop iwd.service
+mv /usr/lib/systemd/system/iwd.service /root/iwd.service
+systemctl daemon-reload
 # A file that arche-tunnel did not create does not stop it.
 echo mine > /etc/arche-tunnel/notes.txt
 arche-tunnel off
@@ -660,6 +664,11 @@ nft list tables | grep -v arche_tunnel | sed 's/^table/delete table/' | nft -f -
 ip link del docker0
 sleep 1
 kill $heartbeat
+# The network services run with the settings of the tunnel, not on with the old ones.
+networkctl status $nic --no-pager -n0 | grep -q 00-arche-tunnel-ether.network
+mv /root/iwd.service /usr/lib/systemd/system/iwd.service
+systemctl daemon-reload
+systemctl start iwd.service
 '''
 
 ENABLE_NFTABLES = r'''

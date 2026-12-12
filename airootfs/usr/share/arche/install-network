@@ -9,6 +9,8 @@ if [[ ${2:-} != manual ]]; then
     install -Dm644 "$source_root/etc/systemd/network/$config" "$target/etc/systemd/network/$config"
   done
 fi
+wait_online=etc/systemd/system/systemd-networkd-wait-online.service.d/arche.conf
+install -Dm644 "$source_root/$wait_online" "$target/$wait_online"
 if [[ ${2:-} == copy ]]; then
   shopt -s nullglob
   profiles=("$source_root"/var/lib/iwd/*.{psk,8021x,open})

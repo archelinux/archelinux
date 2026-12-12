@@ -90,6 +90,7 @@ for mode in copy fresh manual; do
   target="$CHROOT/network-$mode"
   PATH="$CHROOT/bin:$PATH" bash airootfs/usr/share/arche/install-network "$target" "$mode" "$live"
   test -f "$target/etc/tmpfiles.d/arche-resolved.conf"
+  test -f "$target/etc/systemd/system/systemd-networkd-wait-online.service.d/arche.conf"
   if [[ $mode == manual ]]; then
     test -z "$(find "$target/etc/systemd/network" -type f -print -quit)"
   else

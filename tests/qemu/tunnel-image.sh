@@ -31,8 +31,8 @@ pacstrap -c -U "$tree" "$repo"/xray-[0-9]*.pkg.tar.zst "$repo"/arche-tunnel-[0-9
 # The installed Arche network setup, so the tunnel's files have something to override.
 echo leaktest-host > "$tree/etc/hostname"
 ln -sf ../run/systemd/resolve/stub-resolv.conf "$tree/etc/resolv.conf"
-install -Dm644 "$root/airootfs/etc/systemd/network/80-arche-wired.network" "$tree/etc/systemd/network/80-arche-wired.network"
-systemctl --root="$tree" enable systemd-networkd.service systemd-resolved.service systemd-timesyncd.service iwd.service
+bash "$root/airootfs/usr/share/arche/install-network" "$tree" fresh "$root/airootfs"
+systemctl --root="$tree" enable systemd-timesyncd.service
 # Test control channel over 9p; it never uses the network.
 install -Dm755 "$root/tests/qemu/guest-control.sh" "$tree/usr/local/lib/arche-test/guest-control.sh"
 cat > "$tree/etc/systemd/system/arche-test-control.service" <<'UNIT'

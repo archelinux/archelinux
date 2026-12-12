@@ -415,6 +415,16 @@ assert not [item.text for item in menu._item_group.items if 'archinstall' in ite
 hostname_item = menu._item_group.find_by_key('hostname')
 inspected = hostname_item.preview_action(hostname_item)
 assert inspected.startswith('value\n') and inspected.endswith('files\n/etc/hostname'), inspected
+profile_item = menu._item_group.find_by_key('profile_config')
+assert profile_item.preview_action(profile_item) == 'value\nnot set'
+from archinstall.default_profiles.desktop import DesktopProfile
+from archinstall.lib.models.profile import ProfileConfiguration
+from archinstall.lib.profile.profiles_handler import profile_handler
+saved_profile = profile_item.value
+profile_item.value = ProfileConfiguration(profile=DesktopProfile([profile_handler.get_profile_by_name('SwayX')]))
+inspected = profile_item.preview_action(profile_item)
+profile_item.value = saved_profile
+assert inspected.startswith('value\nSwayX\n') and '\n\npackages\n' in inspected and '\narche-swayfx\n' in inspected, inspected
 
 
 async def render_main_menu(size):

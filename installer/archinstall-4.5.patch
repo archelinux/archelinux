@@ -26,7 +26,7 @@ index 1196d47..0df53ca 100644
  			group,
 diff --git a/archinstall/default_profiles/desktops/swayx.py b/archinstall/default_profiles/desktops/swayx.py
 new file mode 100644
-index 0000000..a1d6c6f
+index 0000000..71ff8c9
 --- /dev/null
 +++ b/archinstall/default_profiles/desktops/swayx.py
 @@ -0,0 +1,23 @@
@@ -52,7 +52,47 @@ index 0000000..a1d6c6f
 +
 +	@override
 +	def preview_text(self) -> str:
-+		return 'SwayFX with the Arche keys and bar. Login: tuigreet.\n' + self.packages_text()
++		return 'type\nSwayFX, Arche keys and bar\n\nlogin\ntuigreet\n\n' + self.packages_text()
+diff --git a/archinstall/default_profiles/profile.py b/archinstall/default_profiles/profile.py
+index 963e0ec..62996c7 100644
+--- a/archinstall/default_profiles/profile.py
++++ b/archinstall/default_profiles/profile.py
+@@ -1,7 +1,6 @@
+ from enum import Enum, StrEnum, auto
+ from typing import TYPE_CHECKING, Self
+ 
+-from archinstall.lib.translationhandler import tr
+ 
+ if TYPE_CHECKING:
+ 	from archinstall.lib.installer import Installer
+@@ -193,12 +192,10 @@ class Profile:
+ 		Override this method to provide a preview text for the profile
+ 		"""
+ 		if self.is_desktop_type_profile():
+-			if self._display_server:
+-				text = tr('Environment type: {} {}').format(self._display_server.value, self.profile_type.value)
+-			else:
+-				text = tr('Environment type: {}').format(self.profile_type.value)
++			kind = f'{self._display_server.value} {self.profile_type.value}' if self._display_server else self.profile_type.value
++			text = f'type\n{kind}'
+ 			if packages := self.packages_text():
+-				text += f'\n{packages}'
++				text += f'\n\n{packages}'
+ 			return text
+ 
+ 		return self.packages_text()
+@@ -214,9 +211,9 @@ class Profile:
+ 				if sub_profile.packages:
+ 					packages.update(sub_profile.packages)
+ 
+-		text = tr('Installed packages') + ':\n'
++		text = 'packages\n' if packages else ''
+ 
+ 		for pkg in sorted(packages):
+-			text += f'    - {pkg}\n'
++			text += f'{pkg}\n'
+ 
+ 		return text
 diff --git a/archinstall/lib/args.py b/archinstall/lib/args.py
 index 9b4b75d..5c7a872 100644
 --- a/archinstall/lib/args.py
@@ -396,8 +436,31 @@ index 79b683e..9afc388 100644
  
  	items = [MenuItem(action.value, value=action) for action in PostInstallationAction]
  	group = MenuItemGroup(items)
+diff --git a/archinstall/lib/general/system_menu.py b/archinstall/lib/general/system_menu.py
+index aa64aa5..68fc6f5 100644
+--- a/archinstall/lib/general/system_menu.py
++++ b/archinstall/lib/general/system_menu.py
+@@ -112,13 +112,14 @@ async def select_driver(
+ 	if preset is not None:
+ 		group.set_focus_by_value(preset)
+ 
+-	header = ''
++	# Name the detected hardware and the drivers that fit it, nothing more.
++	header = tr('Graphics driver')
+ 	if SysInfo.has_amd_graphics():
+-		header += tr('For the best compatibility with your AMD hardware, you may want to use either the all open-source or AMD / ATI options.') + '\n'
++		header += '\n' + tr('AMD found: all open-source or AMD / ATI')
+ 	if SysInfo.has_intel_graphics():
+-		header += tr('For the best compatibility with your Intel hardware, you may want to use either the all open-source or Intel options.\n')
++		header += '\n' + tr('Intel found: all open-source or Intel')
+ 	if SysInfo.has_nvidia_graphics():
+-		header += tr('For the best compatibility with your Nvidia hardware, you may want to use the Nvidia proprietary driver.\n')
++		header += '\n' + tr('Nvidia found: the Nvidia proprietary driver')
+ 
+ 	result = await Selection[GfxDriver](
+ 		group,
 diff --git a/archinstall/lib/global_menu.py b/archinstall/lib/global_menu.py
-index e8e3cc8..5e29f54 100644
+index e8e3cc8..a059ce4 100644
 --- a/archinstall/lib/global_menu.py
 +++ b/archinstall/lib/global_menu.py
 @@ -1,5 +1,7 @@
@@ -409,7 +472,7 @@ index e8e3cc8..5e29f54 100644
  from archinstall.default_profiles.profile import GreeterType
  from archinstall.lib.applications.application_menu import ApplicationMenu
  from archinstall.lib.args import ArchConfig
-@@ -32,10 +34,101 @@ from archinstall.lib.pacman.config import PacmanConfig
+@@ -32,10 +34,113 @@ from archinstall.lib.pacman.config import PacmanConfig
  from archinstall.lib.pacman.pacman_menu import PacmanMenu
  from archinstall.lib.translationhandler import Language, tr, translation_handler
  from archinstall.lib.utils.format import as_table
@@ -457,6 +520,14 @@ index e8e3cc8..5e29f54 100644
 +	return [], list(dict.fromkeys(packages)), list(dict.fromkeys(services))
 +
 +
++def _profile_value(config: ProfileConfiguration | None) -> tuple[str | None, list[tuple[str, str]]]:
++	if not config or not config.profile:
++		return None, []
++	names = config.profile.current_selection_names() or [config.profile.name]
++	details = [(label, value.value) for label, value in (('driver', config.gfx_driver), ('greeter', config.greeter)) if value]
++	return '\n'.join(names), details
++
++
 +# What each setting changes on the installed system: files, packages, services.
 +_EFFECTS: dict[str, Callable[[Any], tuple[list[str], list[str], list[str]]]] = {
 +	'locale_config': lambda _v: (['/etc/locale.gen', '/etc/locale.conf', '/etc/vconsole.conf'], [], []),
@@ -498,10 +569,14 @@ index e8e3cc8..5e29f54 100644
 +			value = str(item.value)
 +		if value and '\n' not in value.strip() and ': ' in value:
 +			value = value.split(': ', 1)[1]
++		if key == 'profile_config':
++			value, details = _profile_value(item.value)
++		else:
++			details = []
 +		files, packages, services = _EFFECTS[key](item.value)
 +		if key in _PACKAGE_LISTS:
 +			return f'packages\n' + ('\n'.join(packages) or 'none')
-+		sections = [('value', value.strip() if value else 'not set')]
++		sections = [('value', value.strip() if value else 'not set'), *details]
 +		sections += [(label, '\n'.join(entries)) for label, entries in
 +		             (('files', files), ('packages', packages), ('services', services)) if entries]
 +		return '\n\n'.join(f'{label}\n{body}' for label, body in sections)
@@ -512,11 +587,11 @@ index e8e3cc8..5e29f54 100644
  class GlobalMenu(AbstractMenu[None]):
  	def __init__(
  		self,
-@@ -60,10 +153,28 @@ class GlobalMenu(AbstractMenu[None]):
+@@ -60,10 +165,28 @@ class GlobalMenu(AbstractMenu[None]):
  
  		super().__init__(self._item_group, config=arch_config, title=title)
  
-+		WORKBENCH.sections = [item for item in self._item_group.items if item.key]
++		WORKBENCH.sections = [item for item in self._item_group.items if item.key in _EFFECTS or item.key == SpecialMenuKey.INSTALL.value]
 +		WORKBENCH.target = self._target_disk
 +
 +	def _target_disk(self) -> str | None:
@@ -542,7 +617,7 @@ index e8e3cc8..5e29f54 100644
  				action=self._select_archinstall_language,
  				preview_action=self._prev_archinstall_language,
  				key='archinstall_language',
-@@ -76,13 +187,13 @@ class GlobalMenu(AbstractMenu[None]):
+@@ -76,13 +199,13 @@ class GlobalMenu(AbstractMenu[None]):
  				key='locale_config',
  			),
  			MenuItem(
@@ -558,7 +633,7 @@ index e8e3cc8..5e29f54 100644
  				action=self._select_disk_config,
  				preview_action=self._prev_disk_config,
  				mandatory=True,
-@@ -111,7 +222,7 @@ class GlobalMenu(AbstractMenu[None]):
+@@ -111,7 +234,7 @@ class GlobalMenu(AbstractMenu[None]):
  				key='kernels',
  			),
  			MenuItem(
@@ -567,7 +642,7 @@ index e8e3cc8..5e29f54 100644
  				value=[],
  				action=select_firmware_optdeps,
  				preview_action=self._prev_firmware_optdeps,
-@@ -119,7 +230,7 @@ class GlobalMenu(AbstractMenu[None]):
+@@ -119,7 +242,7 @@ class GlobalMenu(AbstractMenu[None]):
  			),
  			MenuItem(
  				text=tr('Hostname'),
@@ -576,7 +651,7 @@ index e8e3cc8..5e29f54 100644
  				action=select_hostname,
  				preview_action=self._prev_hostname,
  				key='hostname',
-@@ -136,6 +247,11 @@ class GlobalMenu(AbstractMenu[None]):
+@@ -136,6 +259,11 @@ class GlobalMenu(AbstractMenu[None]):
  				preview_action=self._prev_profile,
  				key='profile_config',
  			),
@@ -588,7 +663,7 @@ index e8e3cc8..5e29f54 100644
  			MenuItem(
  				text=tr('Applications'),
  				action=self._select_applications,
-@@ -144,9 +260,9 @@ class GlobalMenu(AbstractMenu[None]):
+@@ -144,9 +272,9 @@ class GlobalMenu(AbstractMenu[None]):
  				key='app_config',
  			),
  			MenuItem(
@@ -600,7 +675,7 @@ index e8e3cc8..5e29f54 100644
  				preview_action=self._prev_network_config,
  				key='network_config',
  			),
-@@ -158,7 +274,13 @@ class GlobalMenu(AbstractMenu[None]):
+@@ -158,7 +286,13 @@ class GlobalMenu(AbstractMenu[None]):
  				key='pacman_config',
  			),
  			MenuItem(
@@ -615,7 +690,7 @@ index e8e3cc8..5e29f54 100644
  				action=self._select_additional_packages,
  				value=[],
  				preview_action=self._prev_additional_pkgs,
-@@ -172,7 +294,7 @@ class GlobalMenu(AbstractMenu[None]):
+@@ -172,7 +306,7 @@ class GlobalMenu(AbstractMenu[None]):
  				key='timezone',
  			),
  			MenuItem(
@@ -624,7 +699,7 @@ index e8e3cc8..5e29f54 100644
  				action=select_ntp,
  				value=True,
  				preview_action=self._prev_ntp,
-@@ -216,6 +338,10 @@ class GlobalMenu(AbstractMenu[None]):
+@@ -216,10 +350,14 @@ class GlobalMenu(AbstractMenu[None]):
  			return item.has_value()
  
  		missing = set()
@@ -635,7 +710,21 @@ index e8e3cc8..5e29f54 100644
  
  		if (auth_config is None or auth_config.root_enc_password is None) and not (auth_config and auth_config.has_superuser()):
  			missing.add(
-@@ -279,7 +405,7 @@ class GlobalMenu(AbstractMenu[None]):
+-				tr('Either root-password or at least 1 user with sudo privileges must be specified'),
++				tr('Root password or a sudo user'),
+ 			)
+ 
+ 		# These greeters only show users with UID >= 1000 and have no manual login by default
+@@ -231,7 +369,7 @@ class GlobalMenu(AbstractMenu[None]):
+ 				problematic_greeters = {GreeterType.Sddm}
+ 				if any(p.default_greeter_type in problematic_greeters for p in profile_config.profile.current_selection):
+ 					missing.add(
+-						tr('The selected desktop profile requires a regular user to log in via the greeter'),
++						tr('A regular user, for the greeter login'),
+ 					)
+ 
+ 		for item in self._item_group.items:
+@@ -279,7 +417,7 @@ class GlobalMenu(AbstractMenu[None]):
  		The options for the global menu are generated with a static text;
  		each entry of the menu needs to be updated with the new translation
  		"""
@@ -644,6 +733,61 @@ index e8e3cc8..5e29f54 100644
  
  		for o in new_options:
  			if o.key is not None:
+@@ -505,7 +643,7 @@ class GlobalMenu(AbstractMenu[None]):
+ 		warnings: list[str] = []
+ 
+ 		if not isinstance(self._arch_config.network_config, NetworkConfiguration):
+-			warnings.append(tr('No network configuration selected. Network will need to be set up manually on the installed system.'))
++			warnings.append(tr('No network: set it up after installing'))
+ 
+ 		return warnings
+ 
+@@ -517,23 +655,23 @@ class GlobalMenu(AbstractMenu[None]):
+ 
+ 		errors = ''
+ 		if missing := self._missing_configs():
+-			errors += f'{tr("Missing configurations:")}\n'
+-			errors += '\n'.join(f'- {m}' for m in missing)
++			errors += f'{tr("Missing")}\n'
++			errors += '\n'.join(sorted(missing))
+ 
+ 		disk_item = self._item_group.find_by_key('disk_config')
+ 		if disk_item.has_value():
+ 			if error := self._validate_bootloader():
+ 				if errors:
+ 					errors += '\n\n'
+-				errors += f'{tr("Invalid configuration:")}\n- {error}'
++				errors += f'{tr("Invalid")}\n{error}'
+ 
+ 		if errors:
+ 			messages.append((errors, MsgLevelType.MsgError))
+ 		else:
+-			messages.append((tr('Ready to install'), MsgLevelType.MsgInfo))
++			messages.append((tr('Ready'), MsgLevelType.MsgInfo))
+ 
+ 		if warnings:
+-			text = f'{tr("Warnings:")}\n' + '\n'.join(f'- {w}' for w in warnings)
++			text = f'{tr("Warnings")}\n' + '\n'.join(warnings)
+ 			messages.append((text, MsgLevelType.MsgWarning))
+ 
+ 		if not errors:
+diff --git a/archinstall/lib/hardware.py b/archinstall/lib/hardware.py
+index 8bb0520..8fcd0f2 100644
+--- a/archinstall/lib/hardware.py
++++ b/archinstall/lib/hardware.py
+@@ -77,10 +77,10 @@ class GfxDriver(Enum):
+ 
+ 	def packages_text(self) -> str:
+ 		pkg_names = [p.value for p in self.gfx_packages()]
+-		text = tr('Installed packages') + ':\n'
++		text = 'packages\n'
+ 
+ 		for p in sorted(pkg_names):
+-			text += f'    - {p}\n'
++			text += f'{p}\n'
+ 
+ 		return text
+ 
 diff --git a/archinstall/lib/installer.py b/archinstall/lib/installer.py
 index f6b0b2b..2f69c52 100644
 --- a/archinstall/lib/installer.py
@@ -898,7 +1042,7 @@ index 1847774..b97f8a4 100644
  
  		return SysCommand(f'{default_cmd} {args}')
 diff --git a/archinstall/lib/profile/profile_menu.py b/archinstall/lib/profile/profile_menu.py
-index 2a96f9b..a9798c2 100644
+index 2a96f9b..5d8888e 100644
 --- a/archinstall/lib/profile/profile_menu.py
 +++ b/archinstall/lib/profile/profile_menu.py
 @@ -1,5 +1,6 @@
@@ -926,6 +1070,65 @@ index 2a96f9b..a9798c2 100644
  				self._item_group.find_by_key('greeter').enabled = False
  				self._item_group.find_by_key('greeter').value = None
  			else:
+@@ -96,8 +97,7 @@ class ProfileMenu(AbstractSubMenu[ProfileConfiguration]):
+ 
+ 			if driver and 'Sway' in profile.current_selection_names():
+ 				if driver.is_nvidia_proprietary():
+-					header = tr('The proprietary Nvidia driver is not supported by Sway.') + '\n'
+-					header += tr('It is likely that you will run into issues, are you okay with that?') + '\n'
++					header = tr('Sway does not support the proprietary Nvidia driver. Use it anyway?')
+ 
+ 					result = await Confirmation(
+ 						header=header,
+@@ -113,12 +113,12 @@ class ProfileMenu(AbstractSubMenu[ProfileConfiguration]):
+ 		if item.value:
+ 			driver = item.get_value().value
+ 			packages = item.get_value().packages_text()
+-			return f'{tr("Graphics driver")}: {driver}\n{packages}'
++			return f'value\n{driver}\n\n{packages}'
+ 		return None
+ 
+ 	def _prev_greeter(self, item: MenuItem) -> str | None:
+ 		if item.value:
+-			return f'{tr("Greeter")}: {item.value.value}'
++			return f'value\n{item.value.value}'
+ 		return None
+ 
+ 	def _preview_profile(self, item: MenuItem) -> str | None:
+@@ -126,12 +126,11 @@ class ProfileMenu(AbstractSubMenu[ProfileConfiguration]):
+ 		text = ''
+ 
+ 		if profile:
+-			if (sub_profiles := profile.current_selection) is not None:
+-				text += tr('Selected profiles: ')
+-				text += ', '.join(p.name for p in sub_profiles) + '\n'
++			names = profile.current_selection_names() or [profile.name]
++			text += 'value\n' + '\n'.join(names) + '\n'
+ 
+ 			if packages := profile.packages_text(include_sub_packages=True):
+-				text += f'{packages}'
++				text += f'\n{packages}'
+ 
+ 			if text:
+ 				return text
+@@ -158,7 +157,7 @@ async def select_greeter(
+ 
+ 		result = await Selection[GreeterType](
+ 			group,
+-			header=tr('Select which greeter to install'),
++			header=tr('Greeter'),
+ 			allow_skip=True,
+ 		).show()
+ 
+@@ -183,7 +182,7 @@ async def select_profile(
+ 	top_level_profiles = profile_handler.get_top_level_profiles()
+ 
+ 	if header is None:
+-		header = tr('Select a profile type')
++		header = tr('Type')
+ 
+ 	items = [MenuItem(p.name, value=p) for p in top_level_profiles]
+ 	group = MenuItemGroup(items, sort_items=True)
 diff --git a/archinstall/main.py b/archinstall/main.py
 index 36885db..c2d1ccc 100644
 --- a/archinstall/main.py
@@ -969,7 +1172,7 @@ index 36885db..c2d1ccc 100644
  	)
  	warn(text)
 diff --git a/archinstall/scripts/guided.py b/archinstall/scripts/guided.py
-index 8bceabe..6eb1d93 100644
+index 8bceabe..8e0b14c 100644
 --- a/archinstall/scripts/guided.py
 +++ b/archinstall/scripts/guided.py
 @@ -2,6 +2,7 @@ import os
@@ -1052,7 +1255,7 @@ index 8bceabe..6eb1d93 100644
  			installation.add_bootloader(
  				config.bootloader_config.bootloader,
  				config.bootloader_config.uki,
-@@ -122,27 +122,26 @@ def perform_installation(
+@@ -122,27 +122,28 @@ def perform_installation(
  				config.bootloader_config.plymouth,
  			)
  
@@ -1078,6 +1281,8 @@ index 8bceabe..6eb1d93 100644
  			application_handler.install_applications(installation, app_config)
  
  		if profile_config := config.profile_config:
++			if profile_config.profile:
++				stage('Installing', ', '.join(profile_config.profile.current_selection_names() or [profile_config.profile.name]))
  			profile_handler.install_profile_config(installation, profile_config)
  
  		if config.packages and config.packages[0] != '':
@@ -1085,7 +1290,7 @@ index 8bceabe..6eb1d93 100644
  			installation.add_additional_packages(config.packages)
  
  		if timezone := config.timezone:
-@@ -174,6 +173,7 @@ def perform_installation(
+@@ -174,6 +175,7 @@ def perform_installation(
  			snapshot_config = btrfs_options.snapshot_config if btrfs_options else None
  			snapshot_type = snapshot_config.snapshot_type if snapshot_config else None
  			if snapshot_type:
@@ -1093,7 +1298,7 @@ index 8bceabe..6eb1d93 100644
  				bootloader = config.bootloader_config.bootloader if config.bootloader_config else None
  				installation.setup_btrfs_snapshot(snapshot_type, bootloader)
  
-@@ -181,17 +181,20 @@ def perform_installation(
+@@ -181,17 +183,20 @@ def perform_installation(
  		if cc := config.custom_commands:
  			run_custom_user_commands(cc, installation)
  
@@ -1116,7 +1321,7 @@ index 8bceabe..6eb1d93 100644
  				case PostInstallationAction.REBOOT:
  					_ = os.system('reboot')  # type: ignore[deprecated]
  				case PostInstallationAction.CHROOT:
-@@ -213,6 +216,11 @@ def main(arch_config_handler: ArchConfigHandler | None = None) -> None:
+@@ -213,6 +218,11 @@ def main(arch_config_handler: ArchConfigHandler | None = None) -> None:
  	if not arch_config_handler.args.silent:
  		show_menu(arch_config_handler, mirror_list_handler)
  
@@ -1128,7 +1333,7 @@ index 8bceabe..6eb1d93 100644
  	arch_config_handler.config.write_debug()
  	arch_config_handler.config.save()
  
-@@ -239,10 +247,19 @@ def main(arch_config_handler: ArchConfigHandler | None = None) -> None:
+@@ -239,10 +249,19 @@ def main(arch_config_handler: ArchConfigHandler | None = None) -> None:
  		if aborted:
  			return main(arch_config_handler)
  
@@ -1150,7 +1355,7 @@ index 8bceabe..6eb1d93 100644
  
  		fs_handler.perform_filesystem_operations()
 diff --git a/archinstall/tui/components.py b/archinstall/tui/components.py
-index f8a86e1..a2b9612 100644
+index f8a86e1..1a37170 100644
 --- a/archinstall/tui/components.py
 +++ b/archinstall/tui/components.py
 @@ -2,19 +2,28 @@ import sys
@@ -1392,7 +1597,7 @@ index f8a86e1..a2b9612 100644
 +
 +
 +# Field labels of the inspector panel next to the main menu.
-+INSPECTOR_LABELS = ('value', 'files', 'packages', 'services')
++INSPECTOR_LABELS = ('value', 'type', 'login', 'driver', 'greeter', 'files', 'packages', 'services')
 +
 +
 +def _inspector_text(preview: str) -> Text:

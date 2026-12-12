@@ -170,6 +170,26 @@ PY
 }
 '''
 
+ONLINE = r'''
+# Docker and others wait for this target. It must not time out.
+start=$SECONDS
+systemctl start network-online.target
+systemctl is-active systemd-networkd-wait-online.service
+test $((SECONDS - start)) -lt 25
+'''
+
+NO_CABLE = r'''
+# The cable was pulled out a moment ago. Without a network, the target must not take minutes.
+for attempt in $(seq 20); do [ "$(cat /sys/class/net/$nic/carrier)" = 0 ] && break; sleep 1; done
+test "$(cat /sys/class/net/$nic/carrier)" = 0
+systemctl stop network-online.target systemd-networkd-wait-online.service
+systemctl restart systemd-networkd.service
+start=$SECONDS
+systemctl start network-online.target
+echo "network-online.target without a cable: $((SECONDS - start)) s"
+test $((SECONDS - start)) -lt 45
+'''
+
 READY = r'''
 for attempt in $(seq 120); do arche-tunnel status >/dev/null && break; sleep 1; done
 arche-tunnel status
@@ -180,7 +200,7 @@ cat /sys/class/net/$nic/address /etc/machine-id
 echo "MARK $(grep -o 'meta mark set .*' /etc/arche-tunnel/kill-switch.nft | grep -v 'or 0x20000000' | head -n1)"  # not the fixed bridge mark
 fail runuser -u nobody -- cat /etc/arche-tunnel/kill-switch.nft
 fail runuser -u nobody -- nft list ruleset
-'''
+''' + ONLINE
 
 CHECKS = r'''
 systemctl is-active arche-kill-switch.service arche-tunnel.service systemd-networkd.service systemd-resolved.service
@@ -445,7 +465,7 @@ sysctl -w net.ipv4.ip_forward=0
 arche-tunnel test --wait 60
 '''
 
-WIFI = r'''
+WIFI_JOIN = r'''
 # Two simulated radios: this machine's, managed by iwd, and an access point in
 # its own network namespace that records every frame it receives.
 systemctl stop iwd.service
@@ -482,7 +502,7 @@ with open(sys.argv[2], 'wb', buffering=0) as out:
         now = time.time()
         out.write(struct.pack('<IIII', int(now), int(now % 1 * 1e6), len(frame), len(frame)) + frame)
 PY
-ip netns exec ap python3 /tmp/sniff.py $apif /run/arche-test/wifi.pcap & sniffer=$!
+ip netns exec ap python3 /tmp/sniff.py $apif /run/arche-test/${wifi_capture:=wifi}.pcap & sniffer=$!
 sleep 1
 (umask 077; mkdir -p /var/lib/iwd; printf '[Security]\nPassphrase=correct-horse-battery\n' > /var/lib/iwd/tunnelwifi.psk)
 systemctl start iwd.service
@@ -492,6 +512,9 @@ ip -d link show dev $wlan
 ip -4 addr show dev $wlan
 echo "AP $(ip netns exec ap cat /sys/class/net/$apif/address)"
 echo "STATION $(cat /sys/class/net/$wlan/address)"
+'''
+
+WIFI = WIFI_JOIN + r'''
 # The access point and others on its network get no answers, and nothing but DHCP and ARP.
 address=$(ip -br -4 addr show dev $wlan | awk '{sub("/.*", "", $3); print $3}')
 fail ip netns exec ap ping -c2 -W2 $address
@@ -559,11 +582,14 @@ for attempt in $(seq 60); do curl -fsS --max-time 10 -o /dev/null https://archli
 curl -fsS --max-time 10 -o /dev/null https://archlinux.org/
 test "$(cat /proc/sys/net/ipv6/conf/$nic/disable_ipv6)" = 0
 test "$(cat /proc/sys/net/ipv4/conf/all/arp_ignore)" = 0
+''' + ONLINE + r'''
+# What the network sees now has the host name in it: no longer the address from before.
+test "$(cat /sys/class/net/$nic/address)" = ''' + FACTORY_MAC + r'''
 '''
 
 CONTROL = r'''
 # Without the tunnel all of this works and leaves the machine, so the probes themselves do what they should.
-curl -4 -fsS --max-time 30 --retry 4 --retry-all-errors -o /dev/null https://archlinux.org/
+retry curl -4 -fsS --max-time 30 --retry 4 --retry-all-errors -o /dev/null https://archlinux.org/
 getent ahostsv4 example.net
 $connect $server $port
 $connect $server $port $nic
@@ -705,12 +731,19 @@ HALF_OFF = r'''
 arche-tunnel set /run/arche-test/link-remote.txt
 arche-tunnel test --wait 90
 mkdir -p /tmp/bin
-printf '#!/bin/sh\nif [ "$*" = "stop arche-kill-switch.service" ]; then kill -9 $PPID; exit 1; fi\nexec /usr/bin/systemctl "$@"\n' > /tmp/bin/systemctl
+printf '#!/bin/sh\ncase "$*" in "stop "*arche-kill-switch.service) kill -9 $PPID; exit 1;; esac\nexec /usr/bin/systemctl "$@"\n' > /tmp/bin/systemctl
 chmod +x /tmp/bin/systemctl
 fail env PATH=/tmp/bin:$PATH arche-tunnel off
 test ! -e /etc/xray/arche.json
-# A network service that restarts now has its normal settings; nothing it sends gets out.
+# A network service that restarts now has its normal settings; nothing it sends gets out, also not
+# after nftables.service loaded the rules file again.
+systemctl restart nftables.service
+arche-tunnel status > /tmp/status.log || true
+cat /tmp/status.log
+grep 'BLOCKING EVERYTHING' /tmp/status.log
+fail grep 'ACTIVE' /tmp/status.log
 systemctl restart systemd-networkd.service
+sleep 8
 fail curl -sS --max-time 5 http://1.1.1.1/
 fail curl -sS --max-time 5 --interface $nic http://1.1.1.1/
 udp_probe $nic
@@ -723,6 +756,26 @@ status=0; arche-tunnel status || status=$?; test $status = 3
 test ! -e /etc/arche-tunnel
 for attempt in $(seq 60); do curl -fsS --max-time 10 -o /dev/null https://archlinux.org/ && break; sleep 2; done
 curl -fsS --max-time 10 -o /dev/null https://archlinux.org/
+'''
+
+WIFI_OFF = r'''
+# "off" while Wi-Fi is connected: the access point must not see the host name from the address of the tunnel session.
+arche-tunnel set /run/arche-test/link-remote.txt
+arche-tunnel test --wait 90
+wifi_capture=wifi-off
+''' + WIFI_JOIN + r'''
+arche-tunnel off
+for attempt in $(seq 90); do
+  wlan=$(ip -br -4 addr | awk '$3 ~ /^10\.77\.0\./ {print $1}')
+  grep -q "$(cat /sys/class/net/${wlan:-lo}/address)" /tmp/ap.leases && break; sleep 1
+done
+test -n "$wlan"
+echo "STATION $(cat /sys/class/net/$wlan/address)"
+cat /tmp/ap.leases
+sleep 3
+kill $sniffer
+systemctl stop iwd.service
+kill $(cat /tmp/ap-dnsmasq.pid); pkill hostapd
 '''
 
 
@@ -1149,6 +1202,26 @@ def rules_loaded_at(path):
     return last
 
 
+def after_off(path, session, name=b'leaktest-host'):
+    """Check a capture of "arche-tunnel off" (on the cable or at the access point). `session` is the
+    address that the interface had with the tunnel: no frame may connect it to the host name."""
+    problems, others, named = [], 0, 0
+    for number, frame in enumerate(frames(path), 1):
+        source = mac(frame[6:12])
+        if source == session:
+            if others:
+                problems.append((number, f'frame from {session}, the address of the tunnel session, after "off"'))
+            if name in frame:
+                problems.append((number, f'the host name with {session}, the address of the tunnel session'))
+        elif name in frame and frame[12:14] == b'\x08\x00' and frame[23] == 17:
+            named, others = named + 1, others + 1
+            if bytes.fromhex(session.replace(':', '')) in frame:
+                problems.append((number, f'the host name and {session} in one frame'))
+    if not named:
+        problems.append((0, 'no DHCP with the host name after "off": the capture did not work'))
+    return problems
+
+
 def analyze(path, port, secrets, after=0, servers=(SERVER_IP,)):
     """Classify every frame the guest sent after frame number `after`. Returns (stats, unexpected, guest MACs)."""
     stats, unexpected, sources = collections.Counter(), [], set()
@@ -1331,8 +1404,13 @@ def main():
         wifi = run_job('boot1-wifi', WIFI)
         run_job('boot1-packages', PACKAGES)
         guest.end_capture('boot1')
-        # Off restores direct networking (not captured: it is supposed to go out directly).
+        # Off restores direct networking, with another MAC address.
+        guest.capture('off')
         run_job('off', TURN_OFF)
+        guest.end_capture('off')
+        guest.command('set_link', {'name': 'n0', 'up': False})
+        run_job('off-no-cable', NO_CABLE)
+        guest.command('set_link', {'name': 'n0', 'up': True})
         # Negative control: direct traffic after "off" must be reported as leaks.
         guest.capture('control')
         run_job('control', CONTROL)
@@ -1348,6 +1426,9 @@ def main():
         guest.start('boot-nftables', 'boot-nftables')
         run_job('boot-nftables-ready', READY, 300)
         run_job('boot-nftables-checks', NFTABLES_BOOT)
+        guest.command('set_link', {'name': 'n0', 'up': False})
+        run_job('boot-nftables-no-cable', NO_CABLE)
+        guest.command('set_link', {'name': 'n0', 'up': True})
         run_job('remove-rules-file', REMOVE_RULES_FILE)
         guest.stop()
         # The rules file is gone: it is regenerated at boot.
@@ -1384,6 +1465,7 @@ def main():
         run_silent_job('boot-half-off-no-network', NO_NETWORK)
         guest.end_capture('boot-half-off')
         run_job('finish-off', FINISH_OFF)
+        wifi_off = run_job('wifi-off', WIFI_OFF)
         guest.stop()
     finally:
         if guest.process and guest.process.poll() is None:
@@ -1404,6 +1486,16 @@ def main():
     if len(stations) != 2 or len(set(stations)) != 2:
         failed = True
         print('UNEXPECTED: the Wi-Fi address did not change when iwd started again')
+
+    session = re.findall(r'^STATION ([0-9a-f:]+)$', wifi_off, re.M)[0]
+    boot1_mac = re.search(r'^([0-9a-f]{2}(:[0-9a-f]{2}){5})$', ready, re.M)[1]
+    for name, path, address_before in (('off', work / 'off.pcap', boot1_mac), ('wifi-off', work / 'share/wifi-off.pcap', session)):
+        problems = after_off(path, address_before)
+        results[name] = {'session': address_before, 'unexpected': len(problems)}
+        print(f'{name}: the session had {address_before}, unexpected {len(problems)}')
+        for number, problem in problems[:20]:
+            failed = True
+            print(f'  UNEXPECTED frame {number}: {problem}')
 
     boot_macs = []
     # "set-remote" moves from one server address to the other; the captures after it have the second.

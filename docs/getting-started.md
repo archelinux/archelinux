@@ -1,6 +1,6 @@
 # Getting started
 
-[Back to Archelinux](../README.md)
+[Back to archelinux](../README.md)
 
 ## Before you download
 

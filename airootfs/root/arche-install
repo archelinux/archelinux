@@ -213,7 +213,7 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
   for arg in "$@"; do
     if [[ $arg == --unattended ]]; then main "$@"; exit; fi
   done
-  [[ -f /usr/share/arche/installer/archinstall/arche.py ]] || fail 'Missing Archelinux installer runtime'
+  [[ -f /usr/share/arche/installer/archinstall/arche.py ]] || fail 'Missing archelinux installer runtime'
   pacman-key --init
   pacman-key --populate archlinux
   export PYTHONPATH=/usr/share/arche/installer

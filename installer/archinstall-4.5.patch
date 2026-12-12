@@ -822,7 +822,7 @@ index f6b0b2b..2f69c52 100644
  			# Created by: archinstall
  			# Created on: {self.init_time}
 -			title	Arch Linux ({{kernel}})
-+			title	Archelinux ({{kernel}})
++			title	archelinux ({{kernel}})
  			linux	/vmlinuz-{{kernel}}
  			initrd	/initramfs-{{kernel}}.img
  			options {' '.join(self._get_kernel_params(root))}
@@ -831,7 +831,7 @@ index f6b0b2b..2f69c52 100644
  						f' --disk {parent_dev_path}'
  						f' --part {efi_partition.partn}'
 -						' --label "Arch Linux Limine Bootloader"'
-+						' --label "Archelinux Limine Bootloader"'
++						' --label "archelinux Limine Bootloader"'
  						f" --loader '{loader_path}'"
  						' --unicode'
  						' --verbose',
@@ -840,7 +840,7 @@ index f6b0b2b..2f69c52 100644
  					f'cmdline: {kernel_params}',
  				]
 -				config_contents += f'\n/Arch Linux ({kernel})\n'
-+				config_contents += f'\n/Archelinux ({kernel})\n'
++				config_contents += f'\n/archelinux ({kernel})\n'
  				config_contents += '\n'.join(f'    {it}' for it in entry) + '\n'
  			else:
  				entry = [
@@ -849,7 +849,7 @@ index f6b0b2b..2f69c52 100644
  					f'module_path: {path_root}:/initramfs-{kernel}.img',
  				]
 -				config_contents += f'\n/Arch Linux ({kernel})\n'
-+				config_contents += f'\n/Archelinux ({kernel})\n'
++				config_contents += f'\n/archelinux ({kernel})\n'
  				config_contents += '\n'.join(f'    {it}' for it in entry) + '\n'
  
  		config_path.write_text(config_contents)
@@ -858,7 +858,7 @@ index f6b0b2b..2f69c52 100644
  			str(boot_partition.partn),
  			'--label',
 -			'Arch Linux ({kernel})',
-+			'Archelinux ({kernel})',
++			'archelinux ({kernel})',
  			'--loader',
  			loader,
  			'--unicode',
@@ -867,7 +867,7 @@ index f6b0b2b..2f69c52 100644
  		for kernel in self.kernels:
  			if uki_enabled:
 -				entry = f'"Arch Linux ({kernel}) UKI" "{kernel_params}"'
-+				entry = f'"Archelinux ({kernel}) UKI" "{kernel_params}"'
++				entry = f'"archelinux ({kernel}) UKI" "{kernel_params}"'
  			else:
  				if boot_on_root:
  					# Kernels are in /boot subdirectory of root filesystem
@@ -876,7 +876,7 @@ index f6b0b2b..2f69c52 100644
  					# Kernels are at root of their partition (ESP or separate boot partition)
  					initrd_path = f'initrd=\\initramfs-{kernel}.img'
 -				entry = f'"Arch Linux ({kernel})" "{kernel_params} {initrd_path}"'
-+				entry = f'"Archelinux ({kernel})" "{kernel_params} {initrd_path}"'
++				entry = f'"archelinux ({kernel})" "{kernel_params} {initrd_path}"'
  
  			config_contents.append(entry)
  
@@ -959,7 +959,7 @@ index 70ced75..002d031 100644
 -		if uefi:
 -			return Bootloader.Systemd
 -
-+		# Archelinux boots through its themed GRUB menu on UEFI and BIOS.
++		# archelinux boots through its themed GRUB menu on UEFI and BIOS.
  		return Bootloader.Grub
  
  	@classmethod

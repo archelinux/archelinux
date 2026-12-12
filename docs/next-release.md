@@ -2,11 +2,15 @@
 
 The USB boots Linux LTS with networking firmware and starts the installer. Connect to the internet so it can fetch the software you select. Back up files on the destination disk before starting.
 
-**What you get.** New accounts use Zsh with the Oh My Zsh `bureau` prompt, autosuggestions, syntax highlighting and searchable history. The recommended installation opens an i3-style Sway desktop with Foot, LazyVim for Neovim, tmux, bat, ripgrep, fd, fzf and zoxide. The installer shows the selected tools. You can change them or clear the list for a console system. Paru, language servers, local model runtimes and CUDA are optional.
+**What's new.** The installer is restyled: pitch black and keyboard-driven, with install output kept in `/var/log/archinstall/install.log` and only the stages on screen. The boot menu, splash and login screen are themed, and the system calls itself archelinux everywhere.
+
+**Desktops.** **Profile** offers every desktop Arch's installer offers. Sway is selected by default and comes with the archelinux keys, bar and login screen. Other desktops install exactly as stock Arch would, with their own login screen and configuration.
+
+**What you get.** Sway opens an i3-style Sway desktop with Foot, LazyVim for Neovim, tmux, bat, ripgrep, fd, fzf and zoxide. Choose the login shell in **Shell**: Zsh with the Oh My Zsh `bureau` prompt (default), plain Zsh, Bash or Fish. The installer shows the selected tools. You can change them or clear the list for a console system. Paru, language servers, local model runtimes and CUDA are optional.
 
 **Browser setup.** If you select Firefox or Google Chrome in the installer, new sessions can open links in that browser from the desktop and terminal. If you select both, the first one in your selection sets the default.
 
-**What happens to the disk.** Arche uses XFS for the root filesystem. Choose your disk and enable LUKS in **Disks** if you want encryption. Review which disks and partitions will be erased or formatted before confirming. Package rollback restores individual versions available in the local cache. Keep a separate backup for your files and system recovery.
+**What happens to the disk.** Choose the disk, the root filesystem and LUKS encryption in **Disks**. XFS is the default. Btrfs gets Snapper snapshots every hour and around each package update, bootable from the GRUB menu. ext4 is also available. Review which disks and partitions will be erased or formatted before confirming. Package rollback restores individual versions available in the local cache. Keep a separate backup for your files and system recovery.
 
 **Your first login.** On Sway, press Alt+Enter for Foot and Alt+D for the launcher. Use Ctrl+H/J/K/L to move between Neovim splits and tmux panes. Edit your prompt in `~/.zshrc` and your desktop shortcuts in `~/.config/sway/config`. Packages distribute templates under `/usr/share/arche`; your account owns the copies in your home directory.
 
@@ -15,6 +19,8 @@ Physical GPU, external-display, Wi-Fi and suspend behavior depends on the machin
 On first launch, Neovim downloads LazyVim plugins, including Mason for language servers and editor tools. Keep the internet connection active until setup finishes. Change the default `archevim` colorscheme in `~/.config/nvim/lua/plugins/colors.lua`.
 
 **Optional bundles.** The installer fetches the selected bundles from the signed archelinux channel. Select `arche-base`, `arche-tui-stack`, `arche-agentic-core`, or `arche-cuda` in **Software**, or install them later with pacman. CUDA, cuDNN and NVIDIA drivers download from official Arch mirrors when selected.
+
+**Fixed.** The 2026.12.03 ISO had five corrupted files in its live image: an AMD GPU firmware file and the igbvf, carl9170, cw1200 and io_ti kernel modules. This affected only the USB session, not installed systems. The image is now built without the compression option that caused it, and every build checks its files against their packages.
 
 Twin Blades wallpaper sourced from the [dharmx/walls collection](https://github.com/dharmx/walls/blob/e8d8a42e4fbecb2cf9619995edbc7ce19610bbd8/anime/aeb9uhrbr41a1.webp).
 

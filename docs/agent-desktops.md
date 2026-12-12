@@ -1,10 +1,10 @@
 # Agent desktops
 
-An agent desktop runs a separate Wayland compositor with its own windows, input, and browser profile. Open that entire desktop in a tile from your Archelinux session. Close the tile and the task keeps running.
+An agent desktop runs a separate Wayland compositor with its own windows, input, and browser profile. Open that entire desktop in a tile from your archelinux session. Close the tile and the task keeps running.
 
 ## Start a desktop
 
-Select **arche-agent-desktop** in the installer, or install the optional package from the Archelinux repository.
+Select **arche-agent-desktop** in the installer, or install the optional package from the archelinux repository.
 
 ```sh
 sudo pacman -S arche-agent-desktop

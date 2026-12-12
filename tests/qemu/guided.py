@@ -18,6 +18,8 @@ shutil.copyfile(Path(__file__).with_name('guided-live.sh'), share / 'install.sh'
 if local_repo := os.environ.get('ARCHE_TEST_LOCAL_REPO'):
     # Test-only: install packages built from this checkout before they are published.
     shutil.copytree(local_repo, share / 'localrepo')
+    for kind in ("db", "files"):  # The guest names this repository arche-local.
+        (share / "localrepo" / f"arche-local.{kind}").symlink_to(f"arche.{kind}.tar.zst")
 if candidate:
     shutil.copytree(candidate, share / 'candidate')
     shutil.copyfile(Path(__file__).with_name('rolling-upgrade.sh'), share / 'upgrade.sh')

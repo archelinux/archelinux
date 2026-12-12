@@ -131,8 +131,8 @@ resolvectl status | grep -q 'DNSOverTLS'
 fail grep -q 10.0.2.3 <(resolvectl dns $nic)
 resolvectl query archlinux.org
 getent ahostsv4 example.org
-curl -fsS --max-time 30 -o /dev/null https://archlinux.org/
-curl -fsS --max-time 30 https://www.cloudflare.com/cdn-cgi/trace | grep -E '^(ip|warp)='
+curl -fsS --max-time 30 --retry 4 --retry-all-errors -o /dev/null https://archlinux.org/
+curl -fsS --max-time 30 --retry 4 --retry-all-errors https://www.cloudflare.com/cdn-cgi/trace | grep -E '^(ip|warp)='
 ping -c2 -W2 1.1.1.1 || true
 fail ping -c1 -W2 -I $nic 10.0.2.2
 fail ping -c1 -W2 -I $nic 1.1.1.1
@@ -242,8 +242,8 @@ table ip dockerish {
   chain postrouting { type nat hook postrouting priority srcnat; policy accept; ip saddr 10.99.0.0/24 masquerade; }
 }
 NFT
-ip netns exec leak1 curl -fsS --max-time 30 -o /dev/null http://1.1.1.1/
-ip netns exec leak1 curl -fsS --max-time 30 -o /dev/null --resolve archlinux.org:443:$(getent ahostsv4 archlinux.org | awk 'NR==1{print $1}') https://archlinux.org/
+ip netns exec leak1 curl -fsS --max-time 30 --retry 4 --retry-all-errors -o /dev/null http://1.1.1.1/
+ip netns exec leak1 curl -fsS --max-time 30 --retry 4 --retry-all-errors -o /dev/null --resolve archlinux.org:443:$(getent ahostsv4 archlinux.org | awk 'NR==1{print $1}') https://archlinux.org/
 # Route the container around the tunnel: the kill switch still drops it.
 ip rule add from 10.99.0.0/24 lookup main priority 100
 fail ip netns exec leak1 curl -sS --max-time 5 http://1.1.1.1/
@@ -257,7 +257,7 @@ fail curl -sS --max-time 5 http://1.1.1.1/
 fail ping -c1 -W2 10.0.2.2
 udp_probe
 ip rule del priority 100
-ip netns exec leak1 curl -fsS --max-time 30 -o /dev/null http://1.1.1.1/
+ip netns exec leak1 curl -fsS --max-time 30 --retry 4 --retry-all-errors -o /dev/null http://1.1.1.1/
 nft list table ip dockerish | grep counter
 nft delete table ip dockerish
 ip netns del leak1
@@ -428,7 +428,7 @@ arche-tunnel test --wait 90
 arche-tunnel status
 cat /sys/class/net/$nic/address
 test "$(cat /sys/class/net/$nic/address)" != 52:54:00:12:34:56
-curl -fsS --max-time 30 -o /dev/null https://archlinux.org/
+curl -fsS --max-time 30 --retry 4 --retry-all-errors -o /dev/null https://archlinux.org/
 fail curl -sS --max-time 5 --interface $nic http://1.1.1.1/
 udp_probe $nic
 sleep 1

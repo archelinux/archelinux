@@ -1,0 +1,42 @@
+# Linked into /etc/systemd/network by arche-tunnel while the tunnel is on.
+# Xray creates xray0 and brings it up; networkd owns its address, the default
+# route in table 7353 and the rules, so it never removes them as foreign.
+[Match]
+Name=xray0
+
+[Link]
+ActivationPolicy=manual
+RequiredForOnline=no
+
+[Network]
+Address=198.18.0.1/30
+ConfigureWithoutCarrier=yes
+LinkLocalAddressing=no
+IPv6AcceptRA=no
+LLMNR=no
+MulticastDNS=no
+DNSDefaultRoute=no
+
+[Route]
+Destination=0.0.0.0/0
+Table=7353
+
+# Xray's own connections use the main table, which reaches the server through
+# the physical interface; the kill switch lets only those through.
+[RoutingPolicyRule]
+User=xray
+Table=main
+Priority=7350
+
+# Routes to directly connected networks: container and VM bridges work. The
+# kill switch drops anything for the physical network's own subnet, so local
+# network addresses are unreachable; there is no LAN exception.
+[RoutingPolicyRule]
+Table=main
+SuppressPrefixLength=0
+Priority=7351
+
+# Everything else goes into the tunnel.
+[RoutingPolicyRule]
+Table=7353
+Priority=7352

@@ -1,0 +1,12 @@
+# Linked into /etc/systemd/network by arche-tunnel while the tunnel is on.
+# Only the first matching .link file applies, so this repeats the naming
+# policy of 99-default.link and only changes the MAC policy: a new random
+# address every time the interface appears, normally once per boot.
+[Match]
+Type=ether
+Kind=!*
+
+[Link]
+NamePolicy=keep kernel database onboard slot path
+AlternativeNamesPolicy=database onboard slot path
+MACAddressPolicy=random

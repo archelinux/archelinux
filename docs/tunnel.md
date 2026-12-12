@@ -1,0 +1,45 @@
+# Tunnel
+
+[Back to Archelinux](../README.md)
+
+The optional tunnel sends every connection from this computer, its containers and its virtual machines through one Xray server that you control or trust. A kill switch, loaded before any network interface comes up, blocks everything else. If the tunnel is down, nothing gets through. The local network sees only DHCP, ARP and encrypted traffic to the server.
+
+## Turn it on
+
+You need a `vless://` share link for a VLESS server with REALITY over TCP and `flow=xtls-rprx-vision`, whose address is an IPv4 address. Other link types are refused. That includes links that name the server by a domain name, because looking up the name would send it to the local network's DNS in clear text.
+
+**While installing:** open **Tunnel** in the installer and paste the link. The live system switches to the tunnel immediately and stays on it until it shuts down, so the installation downloads go through the server. The installed system then uses the tunnel from its first boot.
+
+Until you paste the link, the live system uses the network directly. It requests an address by DHCP, syncs the clock and looks up names, and the network can see that an Arch-based live system is starting. To avoid that, boot with the network cable unplugged and connect Wi-Fi only after the Tunnel step. The live system does not join Wi-Fi by itself.
+
+**On an installed system:** install `arche-tunnel`, then pass the link on standard input or in a file. Never pass the link as an argument, because other users can see it in the process list and it stays in your shell history.
+
+```sh
+sudo pacman -S arche-tunnel
+sudo arche-tunnel set          # paste the link at the hidden prompt
+sudo arche-tunnel set link.txt # or read it from a file
+```
+
+`sudo arche-tunnel status` shows whether the kill switch is active, whether the tunnel is up and which server is used. `arche-tunnel test` checks that names resolve and connections work. `sudo arche-tunnel off` deletes the server configuration and the kill switch, and restores normal networking.
+
+## What changes while it is on
+
+- An nftables kill switch drops all IPv4 and IPv6 traffic that does not use the tunnel. Only loopback, the tunnel, Xray's own connection to the pinned server address and port, DHCPv4 and ARP can pass. Routed and bridged traffic from containers and virtual machines can leave only through the tunnel. The local network can't reach this computer, and it doesn't answer pings. If the rules fail to load at boot, the network services do not start.
+- The local network is blocked too, so printers and file shares on the LAN are out of reach. Captive portals (hotel or airport Wi-Fi login pages) can't open.
+- IPv6 is off on every interface except loopback.
+- DNS uses DNS over TLS to Cloudflare (1.1.1.1) and Quad9 (9.9.9.9) through the tunnel. DNS servers from DHCP are ignored, and LLMNR and multicast DNS are off.
+- DHCP uses the RFC 7844 anonymity profile. It does not send the host name or an ID derived from the machine ID.
+- Ethernet gets a new random MAC address at every boot. iwd gives Wi-Fi a new, fully random MAC address each time it starts, which is normally once per boot. Within one boot, every Wi-Fi network you join sees the same address.
+- The clock syncs with time.cloudflare.com by IP address, through the tunnel.
+- Network files in `/etc/systemd/network` are overridden, so wired and wireless interfaces always use DHCP. `/etc/iwd/main.conf` is not read. Static addressing is not supported in tunnel mode.
+- Xray runs as the unprivileged `xray` user and logs nothing. The server settings are stored in `/etc/xray/arche.json`, which only `root` and the `xray` group can read.
+
+## What it can't hide
+
+- **That you use a proxy.** The network sees encrypted TCP traffic to one address, with traffic volume and timing. REALITY makes this traffic look like a TLS connection to the cover site, but whoever controls or watches the server sees all your destinations.
+- **Your hardware.** The first association with a Wi-Fi network reveals a random MAC address and the device's Wi-Fi capabilities. iwd also probes for saved hidden networks by name, so don't save hidden networks. Bluetooth, if it's on, advertises the device name to anyone nearby. Firmware network boot (PXE), if enabled in the firmware settings, runs before the operating system. Turn it off.
+- **Browser fingerprints.** WebRTC can show websites this computer's local addresses, including its address on the local network. Browsers also reveal fonts, screen size and time zone. Use a hardened browser profile if that matters.
+- **What happened before the tunnel was turned on.** In the live system, everything before the Tunnel step goes out directly, as described above.
+- **The time.** A badly wrong clock can stop DNS over TLS until the time syncs through the tunnel.
+- **Root.** Programs running as root can bypass the kill switch, for example with raw packet sockets, another DHCP client such as dhcpcd or NetworkManager, or by moving an interface into another network namespace. `arche-tunnel status` warns about other running network managers. If `/etc/nftables.conf` starts with `flush ruleset`, starting `nftables.service` removes the kill switch for an instant before it loads again, so keep that line out.
+- **Disk contents.** The installed packages, the server address in `/etc/xray/arche.json` and the systemd journal entries for the tunnel service reveal that the tunnel is used. `arche-tunnel off` deletes the configuration, but SSDs and journaling file systems can keep old copies. Full-disk encryption protects them when the computer is off.

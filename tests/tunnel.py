@@ -1,0 +1,345 @@
+"""Static checks for the Xray tunnel: share links, generated configs, kill switch and unit ordering."""
+from contextlib import redirect_stderr, redirect_stdout
+import importlib.machinery
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+PACKAGE = ROOT / 'pkgs/arche-tunnel'
+loader = importlib.machinery.SourceFileLoader('arche_tunnel', str(PACKAGE / 'arche-tunnel'))
+spec = importlib.util.spec_from_loader(loader.name, loader)
+tunnel = importlib.util.module_from_spec(spec)
+loader.exec_module(tunnel)
+
+UUID = '0e3f6c8a-1b2c-4d5e-8f90-123456789abc'
+PBK = 'yCd5wIDXPsjG5YYRH49cqfSZLmfYEltPiIVVN15KV20'
+PQV = 'A' * 2602 + 'w'  # 1952 bytes, canonical base64url
+BASE = f'vless://{UUID}@203.0.113.7:443?security=reality&sni=www.example.com&pbk={PBK}&flow=xtls-rprx-vision'
+
+
+def link(**params):
+    """BASE with parameters replaced, added (value) or removed (None)."""
+    text = BASE
+    for key, value in params.items():
+        text = re.sub(rf'&{key}=[^&#]*|(?<=\?){key}=[^&#]*&?', '', text)
+        if value is not None:
+            text += f'&{key}={value}'
+    return text
+
+
+def rejected(text, fragment=''):
+    try:
+        tunnel.parse_link(text)
+    except tunnel.LinkError as error:
+        assert fragment in str(error), (text, error)
+        assert UUID not in str(error) and PBK not in str(error), 'errors must not echo secrets'
+        return
+    raise AssertionError(f'accepted: {text}')
+
+
+# Valid links.
+server = tunnel.parse_link(BASE)
+assert server == {'address': '203.0.113.7', 'port': 443, 'id': UUID, 'server_name': 'www.example.com',
+                  'fingerprint': 'chrome', 'public_key': PBK, 'short_id': '', 'spider_x': '/'}
+full = tunnel.parse_link(f'  vless://{UUID.upper()}@10.0.2.2:8443/?type=tcp&encryption=none&security=reality'
+                         f'&sni=WWW.Example.com&fp=firefox&pbk={PBK}&sid=0123ABCD&spx=%2Fsearch%3Fq%3D1'
+                         f'&flow=xtls-rprx-vision&headerType=none&host=&path=&alpn=&packetEncoding=xudp'
+                         f'&allowInsecure=0&pqv={PQV}#Ali%27s%20server\n')
+assert full['address'] == '10.0.2.2' and full['port'] == 8443 and full['id'] == UUID
+assert full['server_name'] == 'www.example.com' and full['fingerprint'] == 'firefox'
+assert full['short_id'] == '0123abcd' and full['spider_x'] == '/search?q=1' and full['mldsa65_verify'] == PQV
+assert tunnel.parse_link(link(type='raw', fp='random'))['fingerprint'] == 'random'
+
+# Invalid links.
+for text, fragment in [
+    ('', 'No share link'),
+    (BASE + '\n' + BASE, 'exactly one'),
+    (BASE + 'x' * 8192, 'exactly one'),
+    (BASE.replace('www.example.com', 'www.exämple.com'), 'non-ASCII'),
+    (BASE.replace('vless://', 'VLESS://'), 'Only vless'),
+    (BASE.replace('vless://', 'vmess://'), 'Only vless'),
+    (BASE.replace('vless://', 'trojan://'), 'Only vless'),
+    (BASE.replace('vless://', 'ss://'), 'Only vless'),
+    (BASE.replace(UUID, 'not-a-uuid'), 'UUID'),
+    (BASE.replace(UUID, UUID + '@x'), 'form vless'),
+    (BASE.replace('203.0.113.7', 'vpn.example.com'), 'IPv4 address, not a name'),
+    (BASE.replace('203.0.113.7', '[2001:db8::1]'), 'IPv6'),
+    (BASE.replace('203.0.113.7', '203.0.113.07'), 'IPv4'),
+    (BASE.replace('203.0.113.7', '0x7f.0.0.1'), 'IPv4'),
+    (BASE.replace('203.0.113.7', '127.0.0.1'), 'cannot be a tunnel server'),
+    (BASE.replace('203.0.113.7', '0.0.0.0'), 'cannot be'),
+    (BASE.replace('203.0.113.7', '224.0.0.251'), 'cannot be'),
+    (BASE.replace('203.0.113.7', '169.254.1.1'), 'cannot be'),
+    (BASE.replace('203.0.113.7', '240.0.0.1'), 'cannot be'),
+    (BASE.replace('203.0.113.7', '198.18.0.2'), 'cannot be'),
+    (BASE.replace(':443', ':0'), 'port'),
+    (BASE.replace(':443', ':65536'), 'port'),
+    (BASE.replace(':443', ':0443'), 'port'),
+    (BASE.replace(':443', ''), 'port'),
+    (link(security='tls'), 'REALITY'),
+    (link(security='none'), 'REALITY'),
+    (link(security=None), 'no security'),
+    (link(pbk=None), 'no pbk'),
+    (link(sni=None), 'no sni'),
+    (link(flow=None), 'no flow'),
+    (link(flow='xtls-rprx-vision-udp443'), 'flow='),
+    (link(type='ws'), 'Transport ws'),
+    (link(type='grpc'), 'Transport grpc'),
+    (link(type='xhttp'), 'Transport xhttp'),
+    (link(type='kcp'), 'Transport kcp'),
+    (link(encryption='mlkem768x25519plus.native.0rtt.abc'), 'VLESS encryption'),
+    (link(fp='unsafe'), 'Fingerprint'),
+    (link(fp='hellogolang'), 'Fingerprint'),
+    (link(fp='randomized'), 'Fingerprint'),
+    (link(fp='360'), 'Fingerprint'),
+    (link(pbk=PBK[:-1]), 'pbk'),
+    (link(pbk=PBK + 'A'), 'pbk'),
+    (link(pbk='+' + PBK[1:]), 'pbk'),
+    (link(pbk=PBK + '='), 'pbk'),
+    (link(sid='abc'), 'sid'),
+    (link(sid='0123456789abcdef00'), 'sid'),
+    (link(sid='zz'), 'sid'),
+    (link(spx='search'), 'spx'),
+    (link(pqv='AAAA'), 'pqv'),
+    (link(sni='192.0.2.1'), 'sni'),
+    (link(sni='localhost'), 'sni'),
+    (link(sni='-bad.example.com'), 'sni'),
+    (link(allowInsecure='1'), 'allowInsecure=1'),
+    (link(headerType='http'), 'headerType=http'),
+    (link(host='cdn.example.com'), 'host='),
+    (link(path='%2Fws'), 'path='),
+    (link(serviceName='grpc'), 'serviceName='),
+    (link(alpn='h2'), 'alpn='),
+    (link(packetEncoding='packet'), 'packetEncoding='),
+    (link(extra='1'), 'Unknown parameter extra'),
+    (link(fragment='1'), 'Unknown parameter'),
+    (BASE + f'&pbk={PBK}', 'appears twice'),
+    (BASE + '&sni%3D=x', 'Unknown parameter'),
+    (BASE + '&bad', 'malformed parameter'),
+    (BASE + '&spx=%2', 'percent-escape'),
+    (BASE + '&spx=%2F%0A', 'control'),
+    (BASE + '&spx=%2F%20', 'spaces'),
+]:
+    rejected(text, fragment)
+
+# Generated Xray configuration: one server, no direct route, nothing logged.
+config = tunnel.xray_config(full)
+json.loads(json.dumps(config))
+assert config['log'] == {'loglevel': 'none', 'access': 'none', 'error': 'none', 'dnsLog': False}
+assert [(item['tag'], item['protocol']) for item in config['outbounds']] == [('proxy', 'vless'), ('block', 'blackhole')]
+assert 'freedom' not in json.dumps(config) and 'dns' not in config and 'api' not in config
+assert config['inbounds'] == [{'tag': 'tun', 'protocol': 'tun', 'settings': {'name': 'xray0', 'mtu': 1500}}]
+assert config['routing'] == {'domainStrategy': 'AsIs', 'rules': [
+    {'type': 'field', 'inboundTag': ['tun'], 'outboundTag': 'proxy'},
+    {'type': 'field', 'network': 'tcp,udp', 'outboundTag': 'block'}]}
+proxy = config['outbounds'][0]
+assert proxy['settings'] == {'address': '10.0.2.2', 'port': 8443, 'id': UUID, 'flow': 'xtls-rprx-vision', 'encryption': 'none'}
+assert proxy['streamSettings'] == {'network': 'raw', 'security': 'reality', 'realitySettings': {
+    'serverName': 'www.example.com', 'fingerprint': 'firefox', 'password': PBK, 'shortId': '0123abcd',
+    'spiderX': '/search?q=1', 'mldsa65Verify': PQV}}
+assert "Ali" not in json.dumps(config), 'the remark must not reach the disk'
+assert tunnel.summary(full) == '10.0.2.2:8443 (VLESS REALITY, cover site www.example.com)'
+
+# Kill switch: the complete list of what may pass.
+rules = tunnel.kill_switch(server, 968, 976)
+assert UUID not in rules and PBK not in rules
+accepts = [line.strip() for line in rules.splitlines() if line.strip().endswith('accept')]
+assert accepts == [
+    'iifname "lo" accept',
+    'ct state established,related accept',
+    'meta nfproto ipv4 udp sport 67 udp dport 68 accept',
+    'oifname "xray0" accept',
+    'iifname "xray0" ct state established,related accept',
+    'oifname "lo" accept',
+    'oifname "xray0" accept',
+    'meta skuid 968 ip daddr 203.0.113.7 tcp dport 443 accept',
+    'ip daddr 203.0.113.7 tcp dport 443 ct state established ct direction original accept',
+    'meta nfproto ipv4 meta skuid 976 udp sport 68 udp dport 67 accept',
+    'iifname { "veth*", "vnet*", "tap*" } oifname { "veth*", "vnet*", "tap*" } accept',
+], accepts
+assert re.findall(r'type filter hook (\w+) priority filter; policy (\w+);', rules) == [
+    ('input', 'drop'), ('forward', 'drop'), ('output', 'drop'), ('forward', 'drop')]
+assert rules.index('delete table inet arche_tunnel') < rules.index('table inet arche_tunnel {')
+assert rules.index('delete table bridge arche_tunnel') < rules.index('table bridge arche_tunnel {')
+assert 'flush ruleset' not in rules and 'ip6' not in rules
+nft = shutil.which('nft')
+if nft:
+    with tempfile.NamedTemporaryFile('w', suffix='.nft') as ruleset:
+        ruleset.write(rules)
+        ruleset.flush()
+        command = [nft, '-c', '-f', ruleset.name]
+        if os.geteuid() != 0:
+            command = ['unshare', '--user', '--map-root-user', '--net', *command]
+        result = subprocess.run(command, capture_output=True, text=True, check=False)
+        if result.returncode and os.geteuid() != 0 and 'unshare' in result.stderr:
+            print('nft -c skipped: no user namespaces')
+        else:
+            assert result.returncode == 0, result.stderr
+            print('Kill switch ruleset passed nft -c')
+else:
+    print('nft -c skipped: nft is not installed')
+
+
+# Unit files and configuration snippets.
+def ini(path):
+    """systemd-style file -> {section: {key: [values]}} (keys may repeat)."""
+    sections, current = {}, None
+    for raw in (PACKAGE / path).read_text().splitlines():
+        line = raw.strip()
+        if not line or line.startswith('#'):
+            continue
+        if line.startswith('['):
+            current = sections.setdefault(line[1:-1], {})
+            continue
+        key, _, value = line.partition('=')
+        current.setdefault(key.strip(), []).append(value.strip())
+    return sections
+
+
+def words(values):
+    return {word for value in values for word in value.split()}
+
+
+kill = ini('arche-kill-switch.service')
+assert kill['Unit']['DefaultDependencies'] == ['no']
+assert kill['Unit']['ConditionPathExists'] == ['/etc/arche-tunnel/kill-switch.nft']
+assert {'network-pre.target', 'systemd-networkd.service', 'iwd.service', 'systemd-resolved.service',
+        'systemd-timesyncd.service'} <= words(kill['Unit']['Before'])
+assert 'network-pre.target' in words(kill['Unit']['Wants'])
+assert 'PartOf' not in kill['Unit'] and 'ExecStop' not in kill['Service'] and 'ExecStopPost' not in kill['Service']
+assert kill['Service']['Type'] == ['oneshot'] and kill['Service']['RemainAfterExit'] == ['yes']
+assert kill['Service']['ExecStart'] == ['/usr/bin/nft -f /etc/arche-tunnel/kill-switch.nft']
+assert kill['Install']['WantedBy'] == ['sysinit.target']
+requires = ini('requires-kill-switch.conf')['Unit']
+assert requires == {'Requires': ['arche-kill-switch.service'], 'After': ['arche-kill-switch.service']}
+pkgbuild = (PACKAGE / 'PKGBUILD').read_text()
+assert 'for unit in systemd-networkd iwd systemd-resolved systemd-timesyncd; do' in pkgbuild
+assert '"$units/$unit.service.d/arche-kill-switch.conf"' in pkgbuild
+assert 'ln -s ../arche-kill-switch.service "$units/sysinit.target.wants/arche-kill-switch.service"' in pkgbuild
+nftables = ini('nftables.service.conf')
+assert nftables['Unit']['Before'] == ['arche-kill-switch.service']
+for key in ('ExecStartPost', 'ExecReload', 'ExecStopPost'):
+    assert nftables['Service'][key] == ["/bin/sh -c '[ ! -e /etc/arche-tunnel/kill-switch.nft ] || exec /usr/bin/nft -f /etc/arche-tunnel/kill-switch.nft'"]
+
+service = ini('arche-tunnel.service')
+assert service['Unit']['Requires'] == ['arche-kill-switch.service'] and service['Unit']['After'] == ['arche-kill-switch.service']
+assert service['Unit']['ConditionPathExists'] == ['/etc/xray/arche.json']
+assert service['Service']['ExecStart'] == ['/usr/bin/xray run -c /etc/xray/arche.json']
+for key, value in {'User': 'xray', 'Group': 'xray', 'Restart': 'always', 'StandardOutput': 'null', 'StandardError': 'null',
+                   'AmbientCapabilities': 'CAP_NET_ADMIN', 'CapabilityBoundingSet': 'CAP_NET_ADMIN',
+                   'NoNewPrivileges': 'yes', 'ProtectSystem': 'strict', 'ProtectHome': 'yes', 'PrivateTmp': 'yes',
+                   'DevicePolicy': 'closed', 'DeviceAllow': '/dev/net/tun rw', 'RestrictNamespaces': 'yes',
+                   'MemoryDenyWriteExecute': 'yes', 'SystemCallArchitectures': 'native'}.items():
+    assert service['Service'][key] == [value], key
+assert service['Install']['WantedBy'] == ['multi-user.target']
+
+for name in ('00-arche-tunnel-ether.network', '00-arche-tunnel-wlan.network'):
+    network = ini(name)
+    for key, value in {'DHCP': 'ipv4', 'LinkLocalAddressing': 'no', 'IPv6AcceptRA': 'no', 'LLMNR': 'no',
+                       'MulticastDNS': 'no', 'DNSDefaultRoute': 'no'}.items():
+        assert network['Network'][key] == [value], (name, key)
+    for key, value in {'Anonymize': 'yes', 'ClientIdentifier': 'mac', 'SendHostname': 'no', 'UseDNS': 'no',
+                       'UseDomains': 'no', 'UseNTP': 'no', 'UseHostname': 'no', 'UseTimezone': 'no'}.items():
+        assert network['DHCPv4'][key] == [value], (name, key)
+    assert 'Address' not in network['Network'] and 'DNS' not in network['Network']
+assert ini('00-arche-tunnel-ether.network')['Match'] == {'Type': ['ether'], 'Kind': ['!*'], 'WLANInterfaceType': ['!*']}
+assert ini('00-arche-tunnel-wlan.network')['Match'] == {'WLANInterfaceType': ['station']}
+assert ini('00-arche-tunnel-ether.link')['Link']['MACAddressPolicy'] == ['random']
+xray0 = ini('00-arche-tunnel-xray0.network')
+assert xray0['Match'] == {'Name': ['xray0']} and xray0['Network']['Address'] == ['198.18.0.1/30']
+assert xray0['Route'] == {'Destination': ['0.0.0.0/0'], 'Table': ['7353']}
+assert xray0['RoutingPolicyRule'] == {'User': ['xray'], 'Table': ['main', 'main', '7353'],
+                                     'Priority': ['7350', '7351', '7352'], 'SuppressPrefixLength': ['0']}
+assert re.findall(r'\[RoutingPolicyRule\]\n((?:\w+=.*\n)+)', (PACKAGE / '00-arche-tunnel-xray0.network').read_text()) == [
+    'User=xray\nTable=main\nPriority=7350\n', 'Table=main\nSuppressPrefixLength=0\nPriority=7351\n', 'Table=7353\nPriority=7352\n']
+resolved = ini('resolved.conf')['Resolve']
+assert resolved == {'DNS': ['1.1.1.1#cloudflare-dns.com 9.9.9.9#dns.quad9.net'], 'DNSOverTLS': ['yes'],
+                    'Domains': ['~.'], 'FallbackDNS': [''], 'LLMNR': ['no'], 'MulticastDNS': ['no']}
+time_sync = ini('timesyncd.conf')['Time']
+assert time_sync['FallbackNTP'] == [''] and all(re.fullmatch(r'[0-9.]+', host) for host in time_sync['NTP'][0].split())
+iwd = ini('iwd-main.conf')
+assert iwd['General'] == {'EnableNetworkConfiguration': ['false'], 'AddressRandomization': ['once'],
+                          'AddressRandomizationRange': ['full']}
+assert iwd['Network'] == {'EnableIPv6': ['false'], 'NameResolvingService': ['none']}
+assert ini('iwd.service.conf')['Service'] == {'ConfigurationDirectory': [''],
+                                              'Environment': ['CONFIGURATION_DIRECTORY=/usr/lib/arche-tunnel/iwd']}
+assert (PACKAGE / 'sysctl.conf').read_text().count('disable_ipv6 = 1') == 2
+assert 'net.ipv6.conf.lo.disable_ipv6 = 0' in (PACKAGE / 'sysctl.conf').read_text()
+
+# Every file "set" links to is installed by the package.
+installed = {
+    '/usr/lib/arche-tunnel/network/' + name: name for name in
+    ('00-arche-tunnel-ether.link', '00-arche-tunnel-ether.network', '00-arche-tunnel-wlan.network', '00-arche-tunnel-xray0.network')}
+installed.update({'/usr/lib/arche-tunnel/resolved.conf': 'resolved.conf', '/usr/lib/arche-tunnel/timesyncd.conf': 'timesyncd.conf',
+                  '/usr/lib/arche-tunnel/sysctl.conf': 'sysctl.conf', '/usr/lib/arche-tunnel/iwd.service.conf': 'iwd.service.conf',
+                  '/usr/lib/systemd/system/arche-tunnel.service': 'arche-tunnel.service'})
+assert {str(target) for target in tunnel.MANAGED_LINKS.values()} == set(installed)
+
+
+def run_cli(*argv, stdin=''):
+    out, err = io.StringIO(), io.StringIO()
+    with patch('sys.stdin', io.StringIO(stdin)), redirect_stdout(out), redirect_stderr(err):
+        try:
+            code = tunnel.main(list(argv))
+        except SystemExit as stop:
+            code = stop.code
+    return code, out.getvalue(), err.getvalue()
+
+
+# The link is never taken from the command line, where every user can read it.
+for command in ('set', 'check'):
+    code, out, err = run_cli(command, BASE)
+    assert code == 2 and 'not as an argument' in err and UUID not in out + err
+code, out, err = run_cli('check', '-', stdin=BASE + '\n')
+assert code == 0 and out == '203.0.113.7:443 (VLESS REALITY, cover site www.example.com)\n'
+code, out, err = run_cli('check', '-', stdin=link(security='tls'))
+assert code == 2 and 'REALITY' in err
+
+# "set" and "off" on a scratch root: modes, owners, links, and a clean removal.
+with tempfile.TemporaryDirectory() as directory:
+    root = Path(directory)
+    (root / 'etc').mkdir()
+    (root / 'etc/passwd').write_text('root:x:0:0::/root:/bin/bash\nsystemd-network:x:976:976::/:/usr/bin/nologin\n'
+                                     'xray:x:968:968:Xray tunnel:/:/usr/bin/nologin\n')
+    (root / 'etc/group').write_text('root:x:0:root\nxray:x:968:\n')
+    for target, name in installed.items():
+        (root / target.lstrip('/')).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(PACKAGE / name, root / target.lstrip('/'))
+    code, out, err = run_cli('set', '--root', directory, '-', stdin=BASE)
+    assert code == 0 and 'next boot' in out and UUID not in out + err, err
+    config_file, rules_file = root / tunnel.XRAY_CONFIG, root / tunnel.KILL_SWITCH
+    assert config_file.stat().st_mode & 0o777 == 0o640 and config_file.parent.stat().st_mode & 0o777 == 0o750
+    assert rules_file.stat().st_mode & 0o777 == 0o600 and rules_file.parent.stat().st_mode & 0o777 == 0o700
+    if os.geteuid() == 0:
+        assert (config_file.stat().st_uid, config_file.stat().st_gid) == (0, 968)
+        assert (config_file.parent.stat().st_uid, config_file.parent.stat().st_gid) == (0, 968)
+        assert (rules_file.stat().st_uid, rules_file.stat().st_gid) == (0, 0)
+    assert json.loads(config_file.read_text()) == tunnel.xray_config(server)
+    assert rules_file.read_text() == tunnel.kill_switch(server, 968, 976)
+    for path, target in tunnel.MANAGED_LINKS.items():
+        assert os.readlink(root / path) == str(target), path
+    assert not list(root.rglob('.arche-tunnel-*')), 'no temporary files left behind'
+    code, out, err = run_cli('set', '--root', directory, '-', stdin=BASE.replace('203.0.113.7', '198.51.100.9'))
+    assert code == 0 and '198.51.100.9' in rules_file.read_text() and '203.0.113.7' not in rules_file.read_text()
+    code, out, err = run_cli('set', '--root', directory, '-', stdin=link(type='ws'))
+    assert code == 2 and '198.51.100.9' in rules_file.read_text(), 'an invalid link changes nothing'
+    code, out, err = run_cli('off', '--root', directory)
+    assert code == 0
+    for path in [*tunnel.MANAGED_LINKS, tunnel.XRAY_CONFIG, tunnel.KILL_SWITCH]:
+        assert not (root / path).exists() and not (root / path).is_symlink(), path
+    # A missing packaged file stops "set" before anything is written.
+    (root / 'usr/lib/arche-tunnel/sysctl.conf').unlink()
+    code, out, err = run_cli('set', '--root', directory, '-', stdin=BASE)
+    assert code and not config_file.exists() and not rules_file.exists()
+
+print('Tunnel share links, configuration, kill switch and units passed')
+sys.exit(0)

@@ -1,0 +1,41 @@
+# Maintainer: Arche Linux maintainers
+pkgname=arche-tunnel
+pkgver=1.0.0
+pkgrel=1
+pkgdesc='Optional system-wide Xray tunnel with an nftables kill switch'
+arch=('any')
+url='https://github.com/archelinux/archelinux'
+license=('GPL-3.0-only')
+depends=('xray' 'nftables' 'iproute2' 'python' 'systemd')
+optdepends=('iwd: Wi-Fi with a random MAC address at every start')
+source=('arche-tunnel' 'arche-kill-switch.service' 'arche-tunnel.service' 'requires-kill-switch.conf'
+        'nftables.service.conf' '00-arche-tunnel-ether.link' '00-arche-tunnel-ether.network'
+        '00-arche-tunnel-wlan.network' '00-arche-tunnel-xray0.network' 'resolved.conf' 'timesyncd.conf'
+        'sysctl.conf' 'iwd-main.conf' 'iwd.service.conf' 'tunnel.md')
+sha256sums=('3faf63081c95ea8fff2638d48e42dd8ceabb248b5644885a801c4c148970d052' '2d367e87bc523b096226eb3ad8dbfafe42db7ea458271c509fea286e38de4edc'
+            'a403da01bdc79a5cbb91e866bfbe59d81905e8a037d616893d45fb749b4682db' 'a0cdbbdda4163b4aadfa5894f96308a554e37160b2d00aba95a6f66a8afbe8cf'
+            '06a893c984ffd64230f661014b8038b1c807812037eafd478919930836b50522' '8bfdc8e1c5faa37f1d167775398499032a32fee0d74b6759bd61a525e7391ebb'
+            '679b422e73e7be1e44d18513a5edafdd2973286a92c4e8c3cf07c9eccdbb9576' '0694546c6813bec2123207f5fae58058f4a00183fe885db318b77c85f083e553'
+            'a7fe6c5269eed6edb932876c6cb2264b92da9209fd24825baf111cab06739a3f' '0515b0bb0b6c0a9d1d2d177b8679acc5678d9254435bce89d7a8a4635deaeef0'
+            '6751148b95b82873e8d7b2bbdb9cef2d0fd2ecf3dfece4d29ddc0a06a193cd6e' 'e468a5a78fa50e23cf690f861209e61de161770547801f6093c8a799ce3e7800'
+            'b1a3f3d4e0d413e31d8d4ba04ae85a2c816aa8ce6d4ae8bb0d293749414a641a' 'df3bca8a65e092b629da7582e3da6e15ab008831a14add782e7be98d4e008180'
+            '3c611295e50b4e8373add27aed4fd0112a46486e4caff544169c6024a773fa25')
+
+package() {
+  local units="$pkgdir/usr/lib/systemd/system" unit
+  install -Dm755 arche-tunnel "$pkgdir/usr/bin/arche-tunnel"
+  install -Dm644 arche-kill-switch.service arche-tunnel.service -t "$units"
+  # Always pulled in at boot; skipped unless a tunnel is configured.
+  install -d "$units/sysinit.target.wants"
+  ln -s ../arche-kill-switch.service "$units/sysinit.target.wants/arche-kill-switch.service"
+  for unit in systemd-networkd iwd systemd-resolved systemd-timesyncd; do
+    install -Dm644 requires-kill-switch.conf "$units/$unit.service.d/arche-kill-switch.conf"
+  done
+  install -Dm644 nftables.service.conf "$units/nftables.service.d/arche-kill-switch.conf"
+  # Linked into /etc by "arche-tunnel set" and removed by "arche-tunnel off".
+  install -Dm644 00-arche-tunnel-ether.link 00-arche-tunnel-ether.network 00-arche-tunnel-wlan.network \
+    00-arche-tunnel-xray0.network -t "$pkgdir/usr/lib/arche-tunnel/network"
+  install -Dm644 resolved.conf timesyncd.conf sysctl.conf iwd.service.conf -t "$pkgdir/usr/lib/arche-tunnel"
+  install -Dm644 iwd-main.conf "$pkgdir/usr/lib/arche-tunnel/iwd/main.conf"
+  install -Dm644 tunnel.md "$pkgdir/usr/share/doc/arche-tunnel/tunnel.md"
+}

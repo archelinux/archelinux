@@ -1,0 +1,24 @@
+[Unit]
+Description=Kill switch for the Arche tunnel
+Documentation=file:///usr/share/doc/arche-tunnel/tunnel.md
+# Runs before any network interface can come up. systemd-networkd, iwd,
+# systemd-resolved and systemd-timesyncd require this unit through drop-ins:
+# when the rules do not load, they do not start and there is no network.
+# Without a configured tunnel the condition fails, the unit is skipped and
+# networking is unchanged.
+DefaultDependencies=no
+ConditionPathExists=/etc/arche-tunnel/kill-switch.nft
+Wants=network-pre.target
+Before=network-pre.target systemd-networkd.service iwd.service systemd-resolved.service systemd-timesyncd.service
+After=local-fs.target nftables.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/nft -f /etc/arche-tunnel/kill-switch.nft
+ExecReload=/usr/bin/nft -f /etc/arche-tunnel/kill-switch.nft
+# No ExecStop: stopping this unit never opens the network. "arche-tunnel off"
+# deletes the tables itself.
+
+[Install]
+WantedBy=sysinit.target

@@ -1,0 +1,32 @@
+# Linked into /etc/systemd/network by arche-tunnel while the tunnel is on. The
+# 00- prefix makes it win over every other .network file for wired interfaces.
+[Match]
+Type=ether
+Kind=!*
+WLANInterfaceType=!*
+
+[Link]
+RequiredForOnline=no
+
+[Network]
+DHCP=ipv4
+LinkLocalAddressing=no
+IPv6AcceptRA=no
+LLMNR=no
+MulticastDNS=no
+DNSDefaultRoute=no
+
+[DHCPv4]
+# RFC 7844 anonymity profile: client ID from the (random) MAC address, no host
+# name, no vendor class, a minimal parameter request list.
+Anonymize=yes
+ClientIdentifier=mac
+SendHostname=no
+UseDNS=no
+UseDomains=no
+UseNTP=no
+UseSIP=no
+UseHostname=no
+UseTimezone=no
+UseCaptivePortal=no
+RouteMetric=100

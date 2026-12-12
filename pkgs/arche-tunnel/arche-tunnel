@@ -1,0 +1,619 @@
+#!/usr/bin/python3 -I
+"""Send all traffic through one VLESS+REALITY server, with a kill switch.
+
+  arche-tunnel set [FILE|-]    turn the tunnel on from a vless:// share link
+  arche-tunnel check [FILE|-]  validate a share link and change nothing
+  arche-tunnel status          show whether the kill switch and the tunnel are active
+  arche-tunnel test            check that names resolve and connections work
+  arche-tunnel off             remove the tunnel and kill switch, restore normal networking
+
+The link is read from standard input, from a file, or from a hidden prompt. It
+is never accepted as an argument: arguments are visible to every user in the
+process list and stay in shell history.
+"""
+import argparse
+import base64
+import getpass
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import socket
+import string
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+TUN = 'xray0'
+TUN_NETWORK = ipaddress.IPv4Network('198.18.0.0/30')
+TABLE = 'arche_tunnel'
+SHARE = Path('/usr/lib/arche-tunnel')
+UNITS = Path('/usr/lib/systemd/system')
+XRAY_CONFIG = Path('etc/xray/arche.json')
+KILL_SWITCH = Path('etc/arche-tunnel/kill-switch.nft')
+# Files that exist only while the tunnel is on: path under the root -> packaged file.
+MANAGED_LINKS = {
+    'etc/systemd/network/00-arche-tunnel-ether.link': SHARE / 'network/00-arche-tunnel-ether.link',
+    'etc/systemd/network/00-arche-tunnel-ether.network': SHARE / 'network/00-arche-tunnel-ether.network',
+    'etc/systemd/network/00-arche-tunnel-wlan.network': SHARE / 'network/00-arche-tunnel-wlan.network',
+    'etc/systemd/network/00-arche-tunnel-xray0.network': SHARE / 'network/00-arche-tunnel-xray0.network',
+    'etc/systemd/resolved.conf.d/arche-tunnel.conf': SHARE / 'resolved.conf',
+    'etc/systemd/timesyncd.conf.d/arche-tunnel.conf': SHARE / 'timesyncd.conf',
+    'etc/sysctl.d/99-arche-tunnel.conf': SHARE / 'sysctl.conf',
+    'etc/systemd/system/iwd.service.d/arche-tunnel.conf': SHARE / 'iwd.service.conf',
+    'etc/systemd/system/multi-user.target.wants/arche-tunnel.service': UNITS / 'arche-tunnel.service',
+}
+NETWORK_SERVICES = ('systemd-networkd.service', 'systemd-resolved.service', 'systemd-timesyncd.service', 'iwd.service')
+OTHER_MANAGERS = ('NetworkManager.service', 'dhcpcd.service', 'connman.service', 'wpa_supplicant.service', 'dhclient.service')
+MAX_INPUT = 65536
+
+# Share-link grammar. Only VLESS over raw TCP with REALITY and the Vision flow is
+# accepted: it survives active probing (the server answers as the cover site),
+# needs no certificate trust decision on this side, and Vision avoids the
+# TLS-in-TLS length pattern. Plain TLS, WebSocket, gRPC, XHTTP, mKCP, VMess,
+# Trojan and Shadowsocks are refused rather than half-supported.
+UUID_RE = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
+IPV4_RE = re.compile(r'(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}')
+PORT_RE = re.compile(r'[1-9][0-9]{0,4}')
+LABEL_RE = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?')
+B64URL_RE = re.compile(r'[A-Za-z0-9_-]+')
+SHORT_ID_RE = re.compile(r'(?:[0-9a-f]{2}){0,8}')
+SPIDER_X_RE = re.compile(r"/[A-Za-z0-9/._~!$&'()*+,;=:@?%-]{0,255}")
+FLOW = 'xtls-rprx-vision'
+# uTLS presets that match current browsers. Old, rare and randomized ClientHellos stand out.
+FINGERPRINTS = ('chrome', 'firefox', 'safari', 'ios', 'edge', 'random')
+REQUIRED = ('security', 'sni', 'pbk', 'flow')
+ACCEPTED = {'type', 'security', 'encryption', 'flow', 'sni', 'fp', 'pbk', 'sid', 'spx', 'pqv'}
+# Parameters some panels always emit, accepted only with values that change nothing.
+INERT = {
+    'headerType': ('', 'none'), 'host': ('',), 'path': ('',), 'serviceName': ('',), 'mode': ('',),
+    'alpn': ('',), 'packetEncoding': ('', 'xudp'), 'allowInsecure': ('', '0', 'false'),
+}
+
+
+class LinkError(ValueError):
+    pass
+
+
+def _decode(value):
+    """Strict percent-decoding to printable ASCII."""
+    out = bytearray()
+    i = 0
+    while i < len(value):
+        if value[i] == '%':
+            digits = value[i + 1:i + 3]
+            if len(digits) != 2 or any(c not in string.hexdigits for c in digits):
+                raise LinkError('The link has a malformed percent-escape.')
+            out.append(int(digits, 16))
+            i += 3
+        else:
+            out.append(ord(value[i]))
+            i += 1
+    text = out.decode('ascii', errors='replace')
+    if any(not (0x20 < ord(c) < 0x7f) for c in text):
+        raise LinkError('The link contains spaces, control or non-ASCII characters.')
+    return text
+
+
+def _base64url(value, size, name):
+    if not B64URL_RE.fullmatch(value):
+        raise LinkError(f'{name} is not base64url.')
+    raw = base64.urlsafe_b64decode(value + '=' * (-len(value) % 4))
+    if len(raw) != size or base64.urlsafe_b64encode(raw).rstrip(b'=').decode() != value:
+        raise LinkError(f'{name} does not decode to {size} bytes.')
+    return value
+
+
+def _server_address(host):
+    if host.startswith('['):
+        raise LinkError('IPv6 server addresses are not supported: IPv6 is switched off on the physical network while the tunnel is on.')
+    if not IPV4_RE.fullmatch(host):
+        raise LinkError('The server address must be an IPv4 address, not a name. Looking a name up would send it '
+                        'to the local network\'s DNS in clear text. Ask for a link that uses the server\'s IP address.')
+    address = ipaddress.IPv4Address(host)
+    if (address.is_unspecified or address.is_loopback or address.is_multicast or address.is_link_local
+            or address.is_reserved or address in TUN_NETWORK):
+        raise LinkError(f'{address} cannot be a tunnel server.')
+    return str(address)
+
+
+def _server_name(value):
+    name = value.lower()
+    labels = name.split('.')
+    if (len(name) > 253 or len(labels) < 2 or not all(LABEL_RE.fullmatch(label) for label in labels)
+            or labels[-1].isdigit()):
+        raise LinkError('sni must be the host name of the REALITY cover site.')
+    return name
+
+
+def parse_link(text):
+    """Validate a vless:// share link and return the server settings.
+
+    The #remark is dropped: a name like "Ali's server" must not reach the disk.
+    """
+    text = text.strip()
+    if not text:
+        raise LinkError('No share link was given.')
+    if len(text) > 8192 or '\n' in text:
+        raise LinkError('Give exactly one share link.')
+    if any(not (0x20 < ord(c) < 0x7f) for c in text):
+        raise LinkError('The link contains spaces, control or non-ASCII characters.')
+    scheme, sep, rest = text.partition('://')
+    if not sep or scheme != 'vless':
+        raise LinkError('Only vless:// links with REALITY are accepted.')
+    rest = rest.split('#', 1)[0]
+    authority, _, query = rest.partition('?')
+    if authority.endswith('/'):
+        authority = authority[:-1]
+    if '/' in authority or authority.count('@') != 1:
+        raise LinkError('The link must have the form vless://UUID@IP:PORT?...')
+    user, hostport = authority.split('@')
+    user = _decode(user).lower()
+    if not UUID_RE.fullmatch(user):
+        raise LinkError('The user ID must be a UUID.')
+    host, colon, port = hostport.rpartition(':')
+    if not colon or not PORT_RE.fullmatch(port) or not 1 <= int(port) <= 65535:
+        raise LinkError('The link needs a server port between 1 and 65535.')
+    address = _server_address(host)
+
+    params = {}
+    for pair in query.split('&') if query else []:
+        key, eq, value = pair.partition('=')
+        if not eq or not key:
+            raise LinkError('The link has a malformed parameter.')
+        key = _decode(key)
+        if key in params:
+            raise LinkError(f'Parameter {key} appears twice.')
+        params[key] = _decode(value) if value else ''
+    for key, value in params.items():
+        if key in INERT:
+            if value not in INERT[key]:
+                raise LinkError(f'{key}={value} is not supported; only VLESS over TCP with REALITY is.')
+        elif key not in ACCEPTED:
+            raise LinkError(f'Unknown parameter {key}; refusing a link that may mean something else.')
+    for key in REQUIRED:
+        if not params.get(key):
+            raise LinkError(f'The link has no {key}. A REALITY link needs security, sni, pbk and flow.')
+    if params['security'] != 'reality':
+        raise LinkError('Only REALITY servers are accepted (security=reality).')
+    if params.get('type', 'tcp') not in ('tcp', 'raw'):
+        raise LinkError(f'Transport {params["type"]} is not supported; only TCP (raw) with REALITY is.')
+    if params.get('encryption', 'none') != 'none':
+        raise LinkError('VLESS encryption is not supported; REALITY already encrypts the connection.')
+    if params['flow'] != FLOW:
+        raise LinkError(f'Only flow={FLOW} is accepted.')
+    fingerprint = params.get('fp') or 'chrome'
+    if fingerprint not in FINGERPRINTS:
+        raise LinkError(f'Fingerprint {fingerprint} is not accepted; use one of {", ".join(FINGERPRINTS)}.')
+    short_id = params.get('sid', '').lower()
+    if not SHORT_ID_RE.fullmatch(short_id):
+        raise LinkError('sid must be up to 16 hexadecimal digits, an even number of them.')
+    spider_x = params.get('spx') or '/'
+    if not SPIDER_X_RE.fullmatch(spider_x):
+        raise LinkError('spx must be a path starting with /.')
+    server = {
+        'address': address,
+        'port': int(port),
+        'id': user,
+        'server_name': _server_name(params['sni']),
+        'fingerprint': fingerprint,
+        'public_key': _base64url(params['pbk'], 32, 'pbk'),
+        'short_id': short_id,
+        'spider_x': spider_x,
+    }
+    if params.get('pqv'):
+        server['mldsa65_verify'] = _base64url(params['pqv'], 1952, 'pqv')
+    return server
+
+
+def xray_config(server):
+    """One self-contained file: no other config is merged, so nothing can reorder outbounds."""
+    reality = {
+        'serverName': server['server_name'],
+        'fingerprint': server['fingerprint'],
+        'password': server['public_key'],
+        'shortId': server['short_id'],
+        'spiderX': server['spider_x'],
+    }
+    if 'mldsa65_verify' in server:
+        reality['mldsa65Verify'] = server['mldsa65_verify']
+    return {
+        # Nothing about connections is logged anywhere.
+        'log': {'loglevel': 'none', 'access': 'none', 'error': 'none', 'dnsLog': False},
+        # The TUN carries all routed traffic. No sniffing: routing never looks at domains.
+        'inbounds': [{'tag': 'tun', 'protocol': 'tun', 'settings': {'name': TUN, 'mtu': 1500}}],
+        # No freedom (direct) outbound exists, so no rule can send traffic around the server.
+        'outbounds': [
+            {
+                'tag': 'proxy',
+                'protocol': 'vless',
+                'settings': {'address': server['address'], 'port': server['port'], 'id': server['id'],
+                             'flow': FLOW, 'encryption': 'none'},
+                'streamSettings': {'network': 'raw', 'security': 'reality', 'realitySettings': reality},
+            },
+            {'tag': 'block', 'protocol': 'blackhole'},
+        ],
+        'routing': {
+            'domainStrategy': 'AsIs',
+            'rules': [
+                {'type': 'field', 'inboundTag': ['tun'], 'outboundTag': 'proxy'},
+                {'type': 'field', 'network': 'tcp,udp', 'outboundTag': 'block'},
+            ],
+        },
+    }
+
+
+def kill_switch(server, xray_uid, network_uid):
+    """nftables rules. nft -f applies the file as one transaction."""
+    address, port = server['address'], server['port']
+    return f'''# Generated by arche-tunnel. "arche-tunnel set" rewrites this file and "arche-tunnel off" removes it.
+# nft -f applies it as one transaction: the previous tables are replaced atomically,
+# and a file that does not load leaves the old rules, or no network at all.
+table inet {TABLE}
+delete table inet {TABLE}
+table bridge {TABLE}
+delete table bridge {TABLE}
+
+table inet {TABLE} {{
+	chain input {{
+		type filter hook input priority filter; policy drop;
+		iifname "lo" accept
+		ct state invalid drop
+		# Replies on connections this machine was allowed to open.
+		ct state established,related accept
+		meta nfproto ipv4 udp sport 67 udp dport 68 accept
+	}}
+
+	chain forward {{
+		type filter hook forward priority filter; policy drop;
+		ct state invalid drop
+		# Containers and virtual machines reach the network only through the tunnel.
+		oifname "{TUN}" accept
+		iifname "{TUN}" ct state established,related accept
+	}}
+
+	chain output {{
+		type filter hook output priority filter; policy drop;
+		oifname "lo" accept
+		oifname "{TUN}" accept
+		# Xray itself, to the pinned server only.
+		meta skuid {xray_uid} ip daddr {address} tcp dport {port} accept
+		ip daddr {address} tcp dport {port} ct state established ct direction original accept
+		# DHCPv4 renewals from systemd-networkd. Its first requests use a packet socket.
+		meta nfproto ipv4 meta skuid {network_uid} udp sport 68 udp dport 67 accept
+		reject with icmpx admin-prohibited
+	}}
+}}
+
+# Bridged frames never reach the inet hooks. Let them pass only between virtual
+# ports (containers, virtual machines); a bridged physical interface carries nothing.
+table bridge {TABLE} {{
+	chain forward {{
+		type filter hook forward priority filter; policy drop;
+		iifname {{ "veth*", "vnet*", "tap*" }} oifname {{ "veth*", "vnet*", "tap*" }} accept
+	}}
+}}
+'''
+
+
+def summary(server):
+    return f'{server["address"]}:{server["port"]} (VLESS REALITY, cover site {server["server_name"]})'
+
+
+def read_link(source):
+    if source and source.startswith('vless:'):
+        raise LinkError('Pass the link on standard input or in a file, not as an argument: arguments are '
+                        'visible to every user in the process list and stay in shell history.')
+    if source in (None, '-'):
+        if source is None and sys.stdin.isatty():
+            return getpass.getpass('Share link (input hidden): ')
+        return sys.stdin.read(MAX_INPUT + 1)[:MAX_INPUT + 1]
+    path = Path(source)
+    if not path.is_file():
+        raise LinkError(f'{source} is not a file.')
+    if path.stat().st_size > MAX_INPUT:
+        raise LinkError(f'{source} is too large to be a share link.')
+    return path.read_text(errors='replace')
+
+
+def account_id(root, database, name):
+    for line in (root / 'etc' / database).read_text().splitlines():
+        fields = line.split(':')
+        if fields[0] == name and len(fields) > 2 and fields[2].isdigit():
+            return int(fields[2])
+    raise SystemExit(f'arche-tunnel: no {name} entry in /etc/{database}; is the xray package installed?')
+
+
+def write_file(path, data, mode, uid=0, gid=0):
+    fd, temporary = tempfile.mkstemp(dir=path.parent, prefix='.arche-tunnel-')
+    try:
+        os.fchmod(fd, mode)
+        if os.geteuid() == 0:
+            os.fchown(fd, uid, gid)
+        os.write(fd, data.encode())
+        os.fsync(fd)
+    except BaseException:
+        os.unlink(temporary)
+        raise
+    finally:
+        os.close(fd)
+    os.replace(temporary, path)
+
+
+def make_dir(path, mode, uid=0, gid=0):
+    path.mkdir(parents=True, exist_ok=True)
+    path.chmod(mode)
+    if os.geteuid() == 0:
+        os.chown(path, uid, gid)
+
+
+def symlink(path, target):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name('.arche-tunnel-' + path.name)
+    temporary.unlink(missing_ok=True)
+    temporary.symlink_to(target)
+    os.replace(temporary, path)
+
+
+def run(*command, check=True, quiet=False):
+    result = subprocess.run(command, capture_output=quiet, text=True, check=False)
+    if check and result.returncode:
+        raise SystemExit(f'arche-tunnel: {" ".join(command)} failed')
+    return result
+
+
+def active(unit):
+    return subprocess.run(['systemctl', 'is-active', '--quiet', unit], check=False).returncode == 0
+
+
+def nft_check(text):
+    """Have the kernel check the ruleset without applying it (needs root)."""
+    with tempfile.NamedTemporaryFile('w', suffix='.nft') as ruleset:
+        ruleset.write(text)
+        ruleset.flush()
+        result = subprocess.run(['nft', '-c', '-f', ruleset.name], capture_output=True, text=True, check=False)
+    if result.returncode:
+        raise SystemExit('arche-tunnel: the generated kill switch does not load:\n' + result.stderr)
+
+
+def configure(root, server):
+    """Write the configuration and turn on every managed file under root."""
+    for path, target in MANAGED_LINKS.items():
+        if not (root / target.relative_to('/')).exists():
+            raise SystemExit(f'arche-tunnel: {target} is missing; reinstall arche-tunnel.')
+    xray_uid = account_id(root, 'passwd', 'xray')
+    xray_gid = account_id(root, 'group', 'xray')
+    network_uid = account_id(root, 'passwd', 'systemd-network')
+    rules = kill_switch(server, xray_uid, network_uid)
+    if os.geteuid() == 0:
+        nft_check(rules)
+    make_dir(root / KILL_SWITCH.parent, 0o700)
+    write_file(root / KILL_SWITCH, rules, 0o600)
+    make_dir(root / XRAY_CONFIG.parent, 0o750, 0, xray_gid)
+    write_file(root / XRAY_CONFIG, json.dumps(xray_config(server), indent=2) + '\n', 0o640, 0, xray_gid)
+    for path, target in MANAGED_LINKS.items():
+        symlink(root / path, target)
+
+
+def unconfigure(root):
+    for path in [*MANAGED_LINKS, XRAY_CONFIG, KILL_SWITCH]:
+        (root / path).unlink(missing_ok=True)
+
+
+def require_root():
+    if os.geteuid() != 0:
+        raise SystemExit('arche-tunnel: run this as root (sudo arche-tunnel ...).')
+
+
+def command_check(args):
+    print(summary(parse_link(read_link(args.source))))
+
+
+def command_set(args):
+    root = Path(args.root)
+    offline = args.offline or root != Path('/')
+    server = parse_link(read_link(args.source))
+    if root == Path('/'):
+        require_root()
+    if offline:
+        configure(root, server)
+        print(f'Tunnel configured for {summary(server)}. It starts with the kill switch at the next boot.')
+        return
+    configure(root, server)
+    # The kill switch goes first, before anything else changes, and on its own.
+    run('nft', '-f', str(root / KILL_SWITCH))
+    run('/usr/lib/systemd/systemd-sysctl', str(root / 'etc/sysctl.d/99-arche-tunnel.conf'))
+    randomize_ethernet()
+    run('systemctl', 'daemon-reload')
+    # Restarting the kill switch restarts the running network services that
+    # require it (networkd, resolved, timesyncd, iwd) with the new settings.
+    run('systemctl', 'restart', 'arche-kill-switch.service')
+    for unit in ('systemd-networkd.service', 'systemd-resolved.service'):
+        run('systemctl', 'start', unit)
+    run('systemctl', 'restart', 'arche-tunnel.service')
+    print(f'Tunnel on: all traffic goes to {summary(server)}.')
+    print('The kill switch is active. Check with: arche-tunnel status')
+
+
+def randomize_ethernet():
+    """Give wired interfaces that use their factory address a random one now.
+
+    At boot the .link file does this before the interface comes up. Wi-Fi gets
+    a new address when iwd restarts."""
+    for device in sorted(Path('/sys/class/net').iterdir()):
+        try:
+            physical = (device / 'device').exists()
+            wireless = (device / 'wireless').exists() or (device / 'phy80211').exists()
+            ethernet = (device / 'type').read_text().strip() == '1'
+            assigned = (device / 'addr_assign_type').read_text().strip()
+        except OSError:
+            continue
+        if not physical or wireless or not ethernet:
+            continue
+        # ip shows permaddr only while the address differs from the factory one.
+        link = run('ip', '-j', 'link', 'show', 'dev', device.name, quiet=True).stdout
+        if assigned != '1' and 'permaddr' not in json.loads(link)[0]:
+            address = bytearray(os.urandom(6))
+            address[0] = (address[0] & 0xfc) | 0x02  # unicast, locally administered
+            run('ip', 'link', 'set', 'dev', device.name, 'down')
+            run('ip', 'link', 'set', 'dev', device.name, 'address', ':'.join(f'{byte:02x}' for byte in address))
+
+
+def command_off(args):
+    root = Path(args.root)
+    offline = args.offline or root != Path('/')
+    if root == Path('/'):
+        require_root()
+    if offline:
+        unconfigure(root)
+        print('Tunnel removed. Normal networking starts at the next boot.')
+        return
+    was_running = {unit: active(unit) for unit in NETWORK_SERVICES}
+    run('systemctl', 'stop', 'arche-tunnel.service', check=False)
+    unconfigure(root)
+    run('systemctl', 'daemon-reload')
+    # Stopping the kill switch unit stops the network services that require it;
+    # they start again below, after the tables are gone, with the normal configuration.
+    run('systemctl', 'stop', 'arche-kill-switch.service', check=False)
+    run('nft', 'delete', 'table', 'inet', TABLE, check=False, quiet=True)
+    run('nft', 'delete', 'table', 'bridge', TABLE, check=False, quiet=True)
+    for key in ('all', 'default'):
+        Path(f'/proc/sys/net/ipv6/conf/{key}/disable_ipv6').write_text('0\n')
+    for unit in NETWORK_SERVICES:
+        if was_running[unit]:
+            run('systemctl', 'start', unit, check=False)
+    print('Tunnel off. Traffic now goes out directly, and the network can see where it goes.')
+
+
+def loaded_tables():
+    result = subprocess.run(['nft', '-j', 'list', 'tables'], capture_output=True, text=True, check=False)
+    if result.returncode:
+        return set()
+    return {(item['table']['family'], item['table']['name'])
+            for item in json.loads(result.stdout).get('nftables', []) if 'table' in item}
+
+
+def base_chains(family):
+    result = subprocess.run(['nft', '-j', 'list', 'table', family, TABLE], capture_output=True, text=True, check=False)
+    if result.returncode:
+        return {}
+    return {item['chain']['name']: item['chain'] for item in json.loads(result.stdout)['nftables'] if 'chain' in item}
+
+
+def kill_switch_state(server):
+    """True when the kernel has our tables with dropping base chains for this server."""
+    if {('inet', TABLE), ('bridge', TABLE)} - loaded_tables():
+        return False
+    inet = base_chains('inet')
+    if any(inet.get(hook, {}).get('hook') != hook or inet[hook].get('policy') != 'drop'
+           for hook in ('input', 'forward', 'output')):
+        return False
+    bridge = base_chains('bridge').get('forward', {})
+    if bridge.get('policy') != 'drop':
+        return False
+    listing = subprocess.run(['nft', 'list', 'chain', 'inet', TABLE, 'output'], capture_output=True, text=True, check=False).stdout
+    return server is None or f'ip daddr {server["address"]} tcp dport {server["port"]}' in listing
+
+
+def configured_server(root):
+    try:
+        outbound = json.loads((root / XRAY_CONFIG).read_text())['outbounds'][0]
+        settings, reality = outbound['settings'], outbound['streamSettings']['realitySettings']
+        return {'address': settings['address'], 'port': settings['port'], 'server_name': reality['serverName']}
+    except (OSError, ValueError, KeyError, IndexError):
+        return None
+
+
+def command_status(args):
+    require_root()
+    root = Path('/')
+    server = configured_server(root)
+    files = [path for path in [*MANAGED_LINKS, XRAY_CONFIG, KILL_SWITCH] if not (root / path).exists()]
+    tables = loaded_tables() & {('inet', TABLE), ('bridge', TABLE)}
+    if not server and not (root / KILL_SWITCH).exists() and not tables:
+        print('Kill switch: OFF. The tunnel is not configured; traffic goes out directly.')
+        return 3
+    guarded = kill_switch_state(server)
+    tunnel = active('arche-tunnel.service') and Path(f'/sys/class/net/{TUN}').exists()
+    if guarded:
+        print('Kill switch: ACTIVE. Nothing leaves this machine except through the tunnel.')
+    else:
+        print('Kill switch: NOT ACTIVE. Traffic can leave this machine outside the tunnel!')
+        print('             Run "systemctl restart arche-kill-switch" or take the network down.')
+    print(f'Tunnel:      {"up" if tunnel else "DOWN (nothing gets through until it reconnects)"} ({TUN}, arche-tunnel.service)')
+    if server:
+        print(f'Server:      {server["address"]}:{server["port"]} (VLESS REALITY, cover site {server["server_name"]})')
+    ipv6 = Path('/proc/sys/net/ipv6/conf/default/disable_ipv6')
+    print(f'IPv6:        {"off on physical interfaces" if ipv6.exists() and ipv6.read_text().strip() == "1" else "ON"}')
+    for path in files:
+        print(f'Missing:     /{path}')
+    others = [unit for unit in OTHER_MANAGERS if active(unit)]
+    if others:
+        print(f'Warning:     {", ".join(others)} running; they can send packets that bypass the kill switch.')
+    rules = Path('/etc/nftables.conf')
+    if rules.exists() and re.search(r'^\s*flush\s+ruleset', rules.read_text(), re.M):
+        print('Warning:     /etc/nftables.conf flushes all tables; starting nftables.service briefly removes the kill switch.')
+    if not guarded or files:
+        return 2
+    return 0 if tunnel else 1
+
+
+def _connect(outcome):
+    try:
+        address = socket.getaddrinfo('archlinux.org', 443, socket.AF_INET, socket.SOCK_STREAM)[0][4]
+        with socket.create_connection(address, timeout=15):
+            outcome.append(None)
+    except OSError as error:
+        outcome.append(error)
+
+
+def command_test(args):
+    """Resolve a name and open a connection, through the tunnel when it is on."""
+    deadline = time.monotonic() + args.wait
+    while True:
+        # A daemon thread: a lookup that never returns cannot keep this process alive.
+        outcome = []
+        worker = threading.Thread(target=_connect, args=(outcome,), daemon=True)
+        worker.start()
+        worker.join(20)
+        if outcome and outcome[0] is None:
+            print('Connected: names resolve and connections work.', flush=True)
+            return 0
+        error = outcome[0] if outcome else 'timed out'
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(2)
+    print(f'No connection: {error}.', flush=True)
+    return 1
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog='arche-tunnel', description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest='command', required=True)
+    for name in ('set', 'check'):
+        sub = commands.add_parser(name)
+        sub.add_argument('source', nargs='?', help='file with the link, or - for standard input')
+        if name == 'set':
+            sub.add_argument('--offline', action='store_true', help='only write files; for chroots and installers')
+            sub.add_argument('--root', default='/', help=argparse.SUPPRESS)
+    off = commands.add_parser('off')
+    off.add_argument('--offline', action='store_true', help='only remove files')
+    off.add_argument('--root', default='/', help=argparse.SUPPRESS)
+    commands.add_parser('status')
+    test = commands.add_parser('test')
+    test.add_argument('--wait', type=int, default=0, help='keep trying for this many seconds')
+    args = parser.parse_args(argv)
+    handler = {'set': command_set, 'check': command_check, 'off': command_off,
+               'status': command_status, 'test': command_test}[args.command]
+    try:
+        return handler(args) or 0
+    except LinkError as error:
+        print(f'arche-tunnel: {error}', file=sys.stderr)
+        return 2
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -69,7 +69,7 @@ DEFAULT_TOOLS = 'arche-swayfx tmux neovim bat eza ripgrep fd fzf zoxide direnv g
 QUIET_BOOT = ['loglevel=3', 'rd.udev.log_level=3']
 GRUB_THEME_DIR = 'boot/grub/themes/arche'
 GRUB_SETTINGS = {
-    'GRUB_DISTRIBUTOR': '"archelinux"',
+    'GRUB_DISTRIBUTOR': '"Arche"',
     'GRUB_TIMEOUT': '3',
     'GRUB_GFXMODE': '"1920x1080,1280x720,auto"',
     'GRUB_THEME': f'"/{GRUB_THEME_DIR}/theme.txt"',

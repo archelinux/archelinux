@@ -81,7 +81,7 @@ For a dedicated transcript search tool, see [CASS upstream](https://github.com/D
 
 On an installed system with the stable channel enabled, run `sudo pacman -Syu` to update Arch and archelinux packages together. If your 2.0.0 installation still uses the bundled repository, follow the one-time channel setup in [Rolling updates](rolling-updates.md).
 
-To start the LTS kernel, open **Advanced options for archelinux** in the boot menu. Press E on an entry to edit its kernel parameters for one boot, for example to remove `quiet splash` while troubleshooting.
+To start the LTS kernel, open **Advanced options for Arche Linux** in the boot menu. Press E on an entry to edit its kernel parameters for one boot, for example to remove `quiet splash` while troubleshooting.
 TTY2–6 provide console access independently of the desktop.
 
 For a package with an older version still in the local cache:

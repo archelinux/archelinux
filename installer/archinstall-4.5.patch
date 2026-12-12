@@ -1,12 +1,12 @@
 diff --git a/archinstall/lib/args.py b/archinstall/lib/args.py
-index 9b4b75d..c190ed4 100644
+index 9b4b75d..383b3c2 100644
 --- a/archinstall/lib/args.py
 +++ b/archinstall/lib/args.py
 @@ -16,6 +16,7 @@ from urllib.request import Request, urlopen
  from pydantic import TypeAdapter
  from pydantic.dataclasses import dataclass as p_dataclass
  
-+from archinstall.arche import DEFAULT_DESKTOP, DEFAULT_TOOLS, normalize_tools, split_desktop, validate_tools
++from archinstall.arche import DEFAULT_DESKTOP, DEFAULT_SHELL, DEFAULT_TOOLS, normalize_tools, parse_shell, split_desktop, validate_tools
  from archinstall.lib.crypt import decrypt, encrypt
  from archinstall.lib.log import debug, error, logger, warn
  from archinstall.lib.menu.util import get_password
@@ -20,16 +20,17 @@ index 9b4b75d..c190ed4 100644
  from archinstall.lib.models.packages import Repository
  from archinstall.lib.models.pacman import PacmanConfiguration
  from archinstall.lib.models.profile import ProfileConfiguration
-@@ -92,6 +92,8 @@ class ArchConfigType(StrEnum):
+@@ -92,6 +92,9 @@ class ArchConfigType(StrEnum):
  	NTP = auto()
  	TIMEZONE = auto()
  	SERVICES = auto()
 +	ARCHE_DESKTOP = auto()
++	ARCHE_SHELL = auto()
 +	ARCHE_TOOLS = auto()
  	PACKAGES = auto()
  	PACMAN_CONFIG = auto()
  	CUSTOM_COMMANDS = auto()
-@@ -111,13 +113,15 @@ class ArchConfig:
+@@ -111,13 +114,16 @@ class ArchConfig:
  	disk_config: DiskLayoutConfiguration | None = None
  	profile_config: ProfileConfiguration | None = None
  	mirror_config: MirrorConfiguration | None = None
@@ -43,33 +44,34 @@ index 9b4b75d..c190ed4 100644
 -	kernels: list[str] = field(default_factory=lambda: [DEFAULT_KERNEL.value])
 +	hostname: str = 'archelinux'
 +	arche_desktop: str = DEFAULT_DESKTOP
++	arche_shell: str = DEFAULT_SHELL
 +	arche_tools: list[str] = field(default_factory=lambda: DEFAULT_TOOLS.copy())
 +	kernels: list[str] = field(default_factory=lambda: ['linux-zen', 'linux-lts'])
  	firmware_optdeps: list[str] = field(default_factory=list)
  	ntp: bool = True
  	packages: list[str] = field(default_factory=list)
-@@ -169,6 +173,8 @@ class ArchConfig:
+@@ -169,6 +175,9 @@ class ArchConfig:
  			ArchConfigType.TIMEZONE: self.timezone,
  			ArchConfigType.SERVICES: self.services,
  			ArchConfigType.PACKAGES: self.packages,
 +			ArchConfigType.ARCHE_DESKTOP: self.arche_desktop,
++			ArchConfigType.ARCHE_SHELL: self.arche_shell,
 +			ArchConfigType.ARCHE_TOOLS: self.arche_tools,
  			ArchConfigType.CUSTOM_COMMANDS: self.custom_commands,
  		}
  
-@@ -209,6 +215,11 @@ class ArchConfig:
+@@ -209,6 +218,10 @@ class ArchConfig:
  	@classmethod
  	def from_config(cls, args_config: dict[str, Any], args: Arguments) -> Self:
  		arch_config = cls()
-+		if args_config.get('arche_shell', 'zsh') != 'zsh':
-+			raise ValueError('Archelinux uses Zsh as the login shell')
++		arch_config.arche_shell = parse_shell(args_config)
 +		tools = normalize_tools(args_config.get('arche_tools', arch_config.arche_tools))
 +		arch_config.arche_desktop, arch_config.arche_tools = split_desktop(args_config, tools)
 +		validate_tools(arch_config.arche_tools)
  
  		arch_config.locale_config = LocaleConfiguration.parse_arg(args_config)
  
-@@ -252,7 +263,10 @@ class ArchConfig:
+@@ -252,7 +265,10 @@ class ArchConfig:
  			)
  
  		if net_config := args_config.get('network_config', None):
@@ -81,7 +83,7 @@ index 9b4b75d..c190ed4 100644
  
  		if bootloader_config_dict := args_config.get('bootloader_config', None):
  			arch_config.bootloader_config = BootloaderConfiguration.parse_arg(bootloader_config_dict, args.skip_boot)
-@@ -263,6 +277,11 @@ class ArchConfig:
+@@ -263,6 +279,11 @@ class ArchConfig:
  			if uki and not bootloader.has_uki_support():
  				uki = False
  			arch_config.bootloader_config = BootloaderConfiguration(bootloader=bootloader, uki=uki, removable=True)
@@ -127,67 +129,52 @@ index d554730..72e8d7b 100644
  		preview_header=tr('Configuration preview'),
  	).show()
 diff --git a/archinstall/lib/disk/default_layouts.py b/archinstall/lib/disk/default_layouts.py
-index 2df9298..b6d42f1 100644
+index 2df9298..3e8caed 100644
 --- a/archinstall/lib/disk/default_layouts.py
 +++ b/archinstall/lib/disk/default_layouts.py
-@@ -64,28 +64,6 @@ def _boot_partition(sector_size: SectorSize, using_gpt: bool) -> PartitionModifi
- 	)
+@@ -66,13 +66,13 @@ def _boot_partition(sector_size: SectorSize, using_gpt: bool) -> PartitionModifi
  
- 
--async def select_main_filesystem_format() -> FilesystemType:
--	items = [
+ async def select_main_filesystem_format() -> FilesystemType:
+ 	items = [
 -		MenuItem(FilesystemType.BTRFS.value, value=FilesystemType.BTRFS),
 -		MenuItem(FilesystemType.EXT4.value, value=FilesystemType.EXT4),
 -		MenuItem(FilesystemType.XFS.value, value=FilesystemType.XFS),
 -		MenuItem(FilesystemType.F2FS.value, value=FilesystemType.F2FS),
--	]
--
--	group = MenuItemGroup(items, sort_items=False)
--	result = await Selection[FilesystemType](
--		group,
--		header=tr('Select main filesystem'),
--		allow_skip=False,
--	).show()
--
--	match result.type_:
--		case ResultType.Selection:
--			return result.get_value()
--		case _:
--			raise ValueError('Unhandled result type')
--
--
- async def select_mount_options() -> list[str]:
- 	prompt = tr('Would you like to use compression or disable CoW?') + '\n'
- 	compression = tr('Use compression')
-@@ -146,7 +124,7 @@ async def suggest_single_disk_layout(
- 	separate_home: bool | None = None,
- ) -> DeviceModification:
- 	if not filesystem_type:
--		filesystem_type = await select_main_filesystem_format()
-+		filesystem_type = FilesystemType.XFS
++		MenuItem('xfs    Fast and robust; the archelinux default', value=FilesystemType.XFS),
++		MenuItem('btrfs  Snapshots before updates, listed in the boot menu for rollback', value=FilesystemType.BTRFS),
++		MenuItem('ext4   The long-standing Linux default', value=FilesystemType.EXT4),
+ 	]
  
- 	sector_size = device.device_info.sector_size
- 	total_size = device.device_info.total_size
-@@ -262,7 +240,7 @@ async def suggest_multi_disk_layout(
- 	mount_options = []
+ 	group = MenuItemGroup(items, sort_items=False)
++	group.set_selected_by_value(FilesystemType.XFS)
+ 	result = await Selection[FilesystemType](
+ 		group,
+ 		header=tr('Select main filesystem'),
+diff --git a/archinstall/lib/disk/disk_menu.py b/archinstall/lib/disk/disk_menu.py
+index d0dd518..9736b91 100644
+--- a/archinstall/lib/disk/disk_menu.py
++++ b/archinstall/lib/disk/disk_menu.py
+@@ -46,7 +46,7 @@ class DiskLayoutConfigurationMenu(AbstractSubMenu[DiskMenuConfig]):
+ 			self._disk_menu_config = DiskMenuConfig(
+ 				disk_config=None,
+ 				lvm_config=None,
+-				btrfs_snapshot_config=None,
++				btrfs_snapshot_config=SnapshotConfig(SnapshotType.Snapper),
+ 				disk_encryption=None,
+ 			)
+ 		else:
+@@ -110,7 +110,8 @@ class DiskLayoutConfigurationMenu(AbstractSubMenu[DiskMenuConfig]):
  
- 	if not filesystem_type:
--		filesystem_type = await select_main_filesystem_format()
-+		filesystem_type = FilesystemType.XFS
+ 		if config.disk_config:
+ 			config.disk_config.lvm_config = self._disk_menu_config.lvm_config
+-			config.disk_config.btrfs_options = BtrfsOptions(snapshot_config=self._disk_menu_config.btrfs_snapshot_config)
++			snapshots = self._disk_menu_config.btrfs_snapshot_config if config.disk_config.has_default_btrfs_vols() else None
++			config.disk_config.btrfs_options = BtrfsOptions(snapshot_config=snapshots)
+ 			config.disk_config.disk_encryption = self._disk_menu_config.disk_encryption
+ 			return config.disk_config
  
- 	# find proper disk for /home
- 	possible_devices = [d for d in devices if d.device_info.total_size >= min_home_partition_size]
-@@ -367,7 +345,7 @@ async def suggest_lvm_layout(
- 	mount_options = []
- 
- 	if not filesystem_type:
--		filesystem_type = await select_main_filesystem_format()
-+		filesystem_type = FilesystemType.XFS
- 
- 	if filesystem_type == FilesystemType.BTRFS:
- 		prompt = tr('Would you like to use BTRFS subvolumes with a default structure?') + '\n'
 diff --git a/archinstall/lib/disk/partitioning_menu.py b/archinstall/lib/disk/partitioning_menu.py
-index d4d7c4b..3642a57 100644
+index d4d7c4b..3ccca71 100644
 --- a/archinstall/lib/disk/partitioning_menu.py
 +++ b/archinstall/lib/disk/partitioning_menu.py
 @@ -419,7 +419,7 @@ class PartitioningList(ListManager[DiskSegment]):
@@ -195,18 +182,18 @@ index d4d7c4b..3642a57 100644
  
  	async def _prompt_partition_fs_type(self, prompt: str | None = None) -> FilesystemType:
 -		fs_types = filter(lambda fs: fs != FilesystemType.CRYPTO_LUKS, FilesystemType)
-+		fs_types = (FilesystemType.XFS, FilesystemType.FAT32, FilesystemType.LINUX_SWAP)
++		fs_types = (FilesystemType.XFS, FilesystemType.BTRFS, FilesystemType.EXT4, FilesystemType.FAT32, FilesystemType.LINUX_SWAP)
  		items = [MenuItem(fs.value, value=fs) for fs in fs_types]
  		group = MenuItemGroup(items, sort_items=False)
  
 diff --git a/archinstall/lib/global_menu.py b/archinstall/lib/global_menu.py
-index e8e3cc8..645dee2 100644
+index e8e3cc8..4b7ad41 100644
 --- a/archinstall/lib/global_menu.py
 +++ b/archinstall/lib/global_menu.py
 @@ -1,5 +1,6 @@
  from typing import override
  
-+from archinstall.arche import preview_desktop, root_layout_error, select_desktop, select_tools
++from archinstall.arche import preview_desktop, root_layout_error, select_desktop, select_shell, select_tools
  from archinstall.default_profiles.profile import GreeterType
  from archinstall.lib.applications.application_menu import ApplicationMenu
  from archinstall.lib.args import ArchConfig
@@ -215,7 +202,7 @@ index e8e3cc8..645dee2 100644
  			),
  			MenuItem(
 -				text=tr('Disk configuration'),
-+				text=tr('Disk configuration') + ' (XFS and encryption)',
++				text=tr('Disk configuration') + ' (filesystem, snapshots and encryption)',
  				action=self._select_disk_config,
  				preview_action=self._prev_disk_config,
  				mandatory=True,
@@ -228,7 +215,7 @@ index e8e3cc8..645dee2 100644
  				action=select_hostname,
  				preview_action=self._prev_hostname,
  				key='hostname',
-@@ -131,10 +132,10 @@ class GlobalMenu(AbstractMenu[None]):
+@@ -131,10 +132,15 @@ class GlobalMenu(AbstractMenu[None]):
  				key='auth_config',
  			),
  			MenuItem(
@@ -240,10 +227,15 @@ index e8e3cc8..645dee2 100644
 +				action=select_desktop,
 +				preview_action=preview_desktop,
 +				key='arche_desktop',
++			),
++			MenuItem(
++				text='Shell',
++				action=select_shell,
++				key='arche_shell',
  			),
  			MenuItem(
  				text=tr('Applications'),
-@@ -146,7 +147,7 @@ class GlobalMenu(AbstractMenu[None]):
+@@ -146,7 +152,7 @@ class GlobalMenu(AbstractMenu[None]):
  			MenuItem(
  				text=tr('Network configuration'),
  				action=select_network,
@@ -252,7 +244,7 @@ index e8e3cc8..645dee2 100644
  				preview_action=self._prev_network_config,
  				key='network_config',
  			),
-@@ -157,6 +158,12 @@ class GlobalMenu(AbstractMenu[None]):
+@@ -157,6 +163,12 @@ class GlobalMenu(AbstractMenu[None]):
  				preview_action=self._prev_pacman_config,
  				key='pacman_config',
  			),
@@ -265,7 +257,7 @@ index e8e3cc8..645dee2 100644
  			MenuItem(
  				text=tr('Additional packages'),
  				action=self._select_additional_packages,
-@@ -216,24 +223,14 @@ class GlobalMenu(AbstractMenu[None]):
+@@ -216,24 +228,14 @@ class GlobalMenu(AbstractMenu[None]):
  			return item.has_value()
  
  		missing = set()

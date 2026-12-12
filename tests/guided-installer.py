@@ -1,5 +1,7 @@
 """Run with the staged, patched Arch runtime on PYTHONPATH; no target disks needed."""
 from pathlib import Path
+import shutil
+import subprocess
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
@@ -88,6 +90,25 @@ with TemporaryDirectory() as directory, patch('archinstall.arche.shutil.copytree
 bundle = ArchConfig.from_config({'arche_desktop': 'none', 'arche_tools': ['arche-tui-stack']}, Arguments())
 assert session_name(bundle) == 'sway' and 'arche-greeter' in package_plan(bundle)
 config.arche_desktop = 'none'
+assert ArchConfig.from_config({}, Arguments()).arche_shell == 'zsh'
+for shell, path, package in (('zsh', '/bin/zsh', 'arche-zsh'), ('zsh-plain', '/bin/zsh', 'zsh-completions'),
+                             ('bash', '/bin/bash', 'bash-completion'), ('fish', '/usr/bin/fish', 'fish')):
+    chosen = ArchConfig.from_config({'arche_shell': shell, 'arche_tools': []}, Arguments())
+    assert ArchConfig.from_config(chosen.safe_config(), Arguments()).arche_shell == shell
+    plan = package_plan(chosen)
+    assert package in plan and ('arche-zsh' in plan) == (shell == 'zsh'), (shell, plan)
+    with TemporaryDirectory() as directory, patch('archinstall.arche.shutil.copytree'), \
+            patch('archinstall.arche.shutil.copyfile') as copy:
+        target = Path(directory)
+        installation = Mock(target=target, _kernel_params=[])
+        prepare_target(installation, chosen)
+        installation.arch_chroot.assert_any_call('useradd -D -s ' + path)
+        omz = call(target / 'usr/share/arche/zshrc', target / 'etc/skel/.zshrc')
+        assert (omz in copy.call_args_list) == (shell == 'zsh')
+        fish = target / 'etc/skel/.config/fish/config.fish'
+        assert fish.exists() == (shell == 'fish')
+        if shutil.which('fish') and fish.exists():
+            subprocess.run(['fish', '--no-execute', str(fish)], check=True)
 workflow_tools = {'worktrunk', 'herdr', 'lazyagents', 'difftastic', 'playwright', 'openspec', 'beads', 'ccusage'}
 optional_tools = {'paru', 'yazi', 'btop', 'arche-waybar-github', 'firefox', 'arche-agent-desktop'} | workflow_tools
 assert optional_tools.isdisjoint(package_plan(ArchConfig.from_config({}, Arguments())))
@@ -174,7 +195,7 @@ assert ArchConfig.from_config(config.safe_config(), Arguments()).arche_tools == 
 config.arche_tools = ['bat', 'nvidia-open-dkms', 'ollama']
 assert {'bat', 'linux-headers', 'arche-inference-defaults'} <= set(package_plan(config))
 assert not {'sway', 'tmux', 'linux-lts-headers', 'cuda'} & set(package_plan(config))
-for invalid in ({'arche_shell': 'fish'}, {'arche_tools': ['missing-package']}, {'arche_desktop': 'gnome'}):
+for invalid in ({'arche_shell': 'tcsh'}, {'arche_tools': ['missing-package']}, {'arche_desktop': 'gnome'}):
     try:
         ArchConfig.from_config(invalid, Arguments())
     except ValueError:
@@ -185,8 +206,30 @@ assert root_layout_error(layout)
 part = SimpleNamespace(status=ModificationStatus.CREATE, fs_type=FilesystemType.XFS, is_root=lambda: True)
 layout.device_modifications = [SimpleNamespace(partitions=[part])]
 assert root_layout_error(layout) is None
-part.fs_type = FilesystemType.EXT4
+for allowed in (FilesystemType.BTRFS, FilesystemType.EXT4):
+    part.fs_type = allowed
+    assert root_layout_error(layout) is None
+part.fs_type = FilesystemType.F2FS
 assert root_layout_error(layout)
+part.fs_type = FilesystemType.XFS
+from archinstall.lib.disk.default_layouts import select_main_filesystem_format
+from archinstall.lib.disk.disk_menu import DiskLayoutConfigurationMenu
+from archinstall.lib.models.device import SnapshotType
+assert select_main_filesystem_format is not None
+assert DiskLayoutConfigurationMenu(None)._disk_menu_config.btrfs_snapshot_config.snapshot_type == SnapshotType.Snapper
+from archinstall.arche import snapper_snapshots
+from archinstall.lib.models.device import BtrfsOptions, SnapshotConfig
+def btrfs_layout(default_vols, snapshot):
+    return SimpleNamespace(has_default_btrfs_vols=lambda: default_vols,
+                           btrfs_options=BtrfsOptions(snapshot_config=SnapshotConfig(snapshot) if snapshot else None))
+snap = ArchConfig.from_config({'arche_tools': []}, Arguments())
+for default_vols, snapshot, expected in ((True, SnapshotType.Snapper, True), (True, SnapshotType.Timeshift, False),
+                                         (True, None, False), (False, SnapshotType.Snapper, False)):
+    snap.disk_config = btrfs_layout(default_vols, snapshot)
+    assert snapper_snapshots(snap) == expected
+    assert ('snap-pac' in package_plan(snap)) == expected
+snap.disk_config = None
+assert 'snap-pac' not in package_plan(snap)
 print('Arche menus, defaults, XFS validation, saved configs and package plans passed')
 
 # The final interactive review distinguishes whole-disk erase from partition changes.
@@ -196,7 +239,7 @@ size = SimpleNamespace(format_highest=lambda: '16 GiB')
 part = SimpleNamespace(dev_path='/dev/example2', status=ModificationStatus.MODIFY,
                        length=size, fs_type=FilesystemType.XFS, mountpoint='/')
 drive = SimpleNamespace(device_path='/dev/example', wipe=False, partitions=[part])
-config.disk_config = SimpleNamespace(config_type=DiskLayoutType.Manual, lvm_config=None,
+config.disk_config = SimpleNamespace(config_type=DiskLayoutType.Manual, lvm_config=None, has_default_btrfs_vols=lambda: False,
                                      disk_encryption=None, device_modifications=[drive])
 review = installation_review(config)
 for value in ('Use existing partition table', '/dev/example2', 'Reformat', 'xfs',
@@ -209,7 +252,7 @@ config.disk_config.disk_encryption = SimpleNamespace(
 )
 review = installation_review(config)
 assert 'Encrypt /' in review and 'encryption is off' not in review
-config.disk_config = SimpleNamespace(config_type=DiskLayoutType.Pre_mount, mountpoint='/mnt')
+config.disk_config = SimpleNamespace(config_type=DiskLayoutType.Pre_mount, mountpoint='/mnt', has_default_btrfs_vols=lambda: False)
 review = installation_review(config)
 assert '/mnt' in review and 'Erase partition table' not in review
 print('Direct menu entry, title and final disk review passed')
@@ -236,7 +279,7 @@ splash_only = ArchConfig.from_config({'bootloader_config': {'bootloader': 'Limin
                                                             'plymouth': 'arche'}}, Arguments())
 assert 'arche-boot-theme' in package_plan(splash_only) and 'grub' not in package_plan(splash_only)
 reviewed = ArchConfig.from_config({}, Arguments())
-reviewed.disk_config = SimpleNamespace(config_type=DiskLayoutType.Pre_mount, mountpoint='/mnt')
+reviewed.disk_config = SimpleNamespace(config_type=DiskLayoutType.Pre_mount, mountpoint='/mnt', has_default_btrfs_vols=lambda: False)
 assert 'Boot: Grub with the archelinux menu theme, archelinux splash, tuigreet login screen.' in installation_review(reviewed)
 plain.disk_config = reviewed.disk_config
 assert 'Boot: Systemd-boot, text boot messages, tuigreet login screen.' in installation_review(plain)

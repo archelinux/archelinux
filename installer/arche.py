@@ -34,8 +34,25 @@ DESKTOP_PACKAGES = {
     'niri': ['xwayland-satellite', 'xdg-desktop-portal-gnome'],
     'hyprland': ['xdg-desktop-portal-hyprland', 'hyprpolkitagent'],
 }
+# Login shell for new accounts: label, path, packages.
+SHELLS = {
+    'zsh': ('Zsh with Oh My Zsh, the bureau theme, autosuggestions and syntax highlighting (default)', '/bin/zsh', ['arche-zsh']),
+    'zsh-plain': ('Zsh without a framework, with the Arche directory and environment hooks', '/bin/zsh', ['zsh', 'zsh-completions']),
+    'bash': ('Bash with completion and the Arche directory and environment hooks', '/bin/bash', ['bash-completion']),
+    'fish': ('Fish with the Arche directory and environment hooks', '/usr/bin/fish', ['fish']),
+}
+DEFAULT_SHELL = 'zsh'
+SHELL_NAMES = {'zsh': 'Zsh with Oh My Zsh', 'zsh-plain': 'Zsh', 'bash': 'Bash', 'fish': 'Fish'}
+FISH_CONFIG = '''# Interactive-only Arche hooks. Add your own settings below.
+if status is-interactive
+    command -q nvim; and set -gx EDITOR nvim
+    command -q fd; and set -gx FZF_DEFAULT_COMMAND 'fd --type f --hidden --exclude .git'
+    command -q zoxide; and zoxide init --cmd cd fish | source
+    command -q direnv; and direnv hook fish | source
+end
+'''
 ALWAYS_INSTALLED = [
-    'arche-workspace-defaults', 'arche-maintenance', 'arche-zsh', 'iwd', 'fastfetch',
+    'arche-workspace-defaults', 'arche-maintenance', 'iwd', 'fastfetch',
     'android-tools', 'android-udev', 'libmtp',
 ]
 TOOLS = {
@@ -81,6 +98,7 @@ TOOLS = {
 DEFAULT_TOOLS = 'tmux neovim bat eza ripgrep fd fzf zoxide direnv git git-delta lazygit jq base-devel go'.split()
 
 # Keep kernel and udev chatter off the screen; errors and the splash still show.
+ROOT_FILESYSTEMS = ('xfs', 'btrfs', 'ext4')
 QUIET_BOOT = ['loglevel=3', 'rd.udev.log_level=3']
 GRUB_THEME_DIR = 'boot/grub/themes/arche'
 GRUB_SETTINGS = {
@@ -98,7 +116,7 @@ def installation_review(config):
     disk = config.disk_config
     lines = []
     if disk.config_type == DiskLayoutType.Pre_mount:
-        lines.append(f'Install into the existing XFS mount at {disk.mountpoint}.')
+        lines.append(f'Install into the existing mount at {disk.mountpoint}.')
         lines.append('The existing storage layout determines encryption.')
     else:
         actions = {'create': 'Create', 'modify': 'Reformat', 'delete': 'Delete', 'existing': 'Keep'}
@@ -123,9 +141,12 @@ def installation_review(config):
         else:
             lines.append('Installer disk encryption is off.')
 
-    lines.extend(['', 'New accounts use Zsh with Oh My Zsh.',
+    lines.extend(['', f'New accounts use {SHELL_NAMES[chosen_shell(config)]}.',
                   desktop_summary(config),
                   boot_summary(config),
+                  *(['Snapshots: Snapper takes hourly snapshots and one before and after every package update'
+                     + ('; GRUB lists them under the snapshots submenu.' if uses_grub(config) else '.')]
+                    if snapper_snapshots(config) else []),
                   'Kernels: ' + ', '.join(config.kernels),
                   'Always installed: ' + ', '.join(ALWAYS_INSTALLED),
                   'Arche tools: ' + (', '.join(config.arche_tools) or 'none')])
@@ -160,6 +181,26 @@ def preview_desktop(item):
     if name in DESKTOPS:
         return DESKTOPS[name].split(maxsplit=1)[1] + '\nStarted by the tuigreet login screen. Press F2 there to pick another installed session.'
     return 'No graphical desktop. New users log in on the text console.'
+
+
+async def select_shell(preset):
+    group = MenuItemGroup([MenuItem(label, value=name) for name, (label, _, _) in SHELLS.items()], sort_items=False)
+    group.set_selected_by_value(preset)
+    result = await Selection(group, header='Login shell for new accounts. Every choice gets the same directory jumping (cd uses zoxide) and per-project environments (direnv).',
+                             allow_skip=True).show()
+    return result.get_value() if result.type_ == ResultType.Selection else preset
+
+
+def parse_shell(args_config):
+    shell = args_config.get('arche_shell', DEFAULT_SHELL)
+    if shell not in SHELLS:
+        raise ValueError(f'Unknown shell {shell!r}; choose one of {", ".join(SHELLS)}')
+    return shell
+
+
+def chosen_shell(config):
+    shell = getattr(config, 'arche_shell', DEFAULT_SHELL)
+    return shell if shell in SHELLS else DEFAULT_SHELL
 
 
 def split_desktop(args_config, tools):
@@ -238,15 +279,15 @@ def root_layout_error(layout):
             ['findmnt', '--noheadings', '--output', 'FSTYPE', '--mountpoint', str(layout.mountpoint)],
             capture_output=True, text=True, check=False,
         )
-        if mounted.returncode == 0 and mounted.stdout.strip() == 'xfs':
+        if mounted.returncode == 0 and mounted.stdout.strip() in ROOT_FILESYSTEMS:
             return None
-        return 'Mount an XFS root filesystem at the installation mountpoint.'
+        return 'Mount an XFS, Btrfs or ext4 root filesystem at the installation mountpoint.'
     volumes = [part for device in layout.device_modifications for part in device.partitions]
     if layout.lvm_config:
         volumes.extend(layout.lvm_config.get_all_volumes())
     roots = [vol for vol in volumes if vol.status != ModificationStatus.DELETE and vol.is_root()]
-    if len(roots) != 1 or roots[0].fs_type != FilesystemType.XFS:
-        return 'Archelinux requires one XFS root filesystem mounted at /.'
+    if len(roots) != 1 or roots[0].fs_type not in (FilesystemType.XFS, FilesystemType.BTRFS, FilesystemType.EXT4):
+        return 'Archelinux needs one XFS, Btrfs or ext4 root filesystem mounted at /.'
     return None
 
 
@@ -284,6 +325,15 @@ def boot_summary(config):
     return ', '.join(parts) + '.'
 
 
+def snapper_snapshots(config):
+    """True when the installer sets up Snapper on a default Btrfs layout."""
+    disk = getattr(config, 'disk_config', None)
+    if disk is None or not disk.has_default_btrfs_vols():
+        return False
+    snapshots = disk.btrfs_options.snapshot_config if disk.btrfs_options else None
+    return snapshots is not None and snapshots.snapshot_type.value == 'Snapper'
+
+
 def login_screen(config):
     """A graphical session gets the greeter; console installs keep the TTY login."""
     return session_name(config) is not None
@@ -292,13 +342,16 @@ def login_screen(config):
 def package_plan(config):
     validate_tools(config.arche_tools)
     tools = ['flatpak' if name in FLATHUB_APPS else name for name in config.arche_tools]
-    packages = [*ALWAYS_INSTALLED, *tools]
+    packages = [*ALWAYS_INSTALLED, *SHELLS[chosen_shell(config)][2], *tools]
     desktops = [name for name in DESKTOPS if name == chosen_desktop(config) or name in config.packages]
     for desktop in desktops:
         packages.append(desktop)
         packages.extend(DESKTOP_PACKAGES[desktop])
     if 'arche-swayfx' in packages and 'sway' in packages:
         packages.remove('sway')
+    if snapper_snapshots(config):
+        # Snapshot before and after every pacman transaction, not only hourly.
+        packages.append('snap-pac')
     if themed_splash(config) or uses_grub(config):
         packages.append('arche-boot-theme')
     if uses_grub(config):
@@ -400,8 +453,14 @@ def prepare_target(installation, config):
     identity = target / 'etc/os-release'
     identity.unlink(missing_ok=True)
     shutil.copyfile('/etc/os-release', identity)
-    shutil.copyfile(target / 'usr/share/arche/zshrc', target / 'etc/skel/.zshrc')
-    installation.arch_chroot('useradd -D -s /bin/zsh')
+    shell = chosen_shell(config)
+    if shell == 'zsh':
+        shutil.copyfile(target / 'usr/share/arche/zshrc', target / 'etc/skel/.zshrc')
+    if shell == 'fish':
+        fish = target / 'etc/skel/.config/fish/config.fish'
+        fish.parent.mkdir(parents=True, exist_ok=True)
+        fish.write_text(FISH_CONFIG)
+    installation.arch_chroot('useradd -D -s ' + SHELLS[shell][1])
     installation.enable_service('paccache.timer')
     if 'arche-greeter' in packages:
         installation.enable_service('greetd.service')

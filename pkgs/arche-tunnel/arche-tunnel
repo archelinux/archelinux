@@ -523,7 +523,10 @@ def _read(path):
 def unconfigure(root):
     """Delete the configuration. The rules file goes last: until then this
     computer counts as configured, so an interrupted "off" leaves everything
-    blocked, also after a restart, and "off" can run again."""
+    blocked, also after a restart, and "off" can run again. The file blocks
+    everything from now on: nftables.service loads it when it restarts."""
+    if (root / KILL_SWITCH).exists():
+        write_file(root / KILL_SWITCH, BLOCK_ALL, 0o600)
     for path in [*MANAGED_LINKS, XRAY_CONFIG]:
         (root / path).unlink(missing_ok=True)
     for directory in (XRAY_CONFIG.parent, KILL_SWITCH.parent):
@@ -648,11 +651,16 @@ def apply_sysctls(root):
     run('/usr/lib/systemd/systemd-sysctl', str(root / 'etc/sysctl.d/99-arche-tunnel.conf'))
 
 
-def reset_interfaces():
+def reset_interfaces(factory=False):
     """Take the physical interfaces down and drop their addresses, so nothing
     links the address they had to the one they get next. Wired interfaces that
     use their factory address get a random one now; at boot the .link file
-    does that. Wi-Fi gets a new address when iwd starts."""
+    does that. Wi-Fi gets a new address when iwd starts.
+
+    factory True, for "off": all of them go back to the factory address, which
+    they have at every boot without a tunnel. Returns those that kept the
+    address they had with the tunnel."""
+    kept = []
     for device in sorted(Path('/sys/class/net').iterdir()):
         try:
             physical = (device / 'device').exists()
@@ -663,16 +671,24 @@ def reset_interfaces():
             continue
         if not physical or not ethernet:
             continue
-        run('ip', 'link', 'set', 'dev', device.name, 'down')
-        run('ip', 'address', 'flush', 'dev', device.name)
-        if wireless:
+        run('ip', 'link', 'set', 'dev', device.name, 'down', check=not factory)
+        run('ip', 'address', 'flush', 'dev', device.name, check=not factory)
+        if wireless and not factory:
             continue
         # ip shows permaddr only while the address differs from the factory one.
-        link = run('ip', '-j', 'link', 'show', 'dev', device.name, quiet=True).stdout
-        if assigned != '1' and 'permaddr' not in json.loads(link)[0]:
-            address = bytearray(os.urandom(6))
-            address[0] = (address[0] & 0xfc) | 0x02  # unicast, locally administered
-            run('ip', 'link', 'set', 'dev', device.name, 'address', ':'.join(f'{byte:02x}' for byte in address))
+        link = json.loads(run('ip', '-j', 'link', 'show', 'dev', device.name, check=not factory, quiet=True).stdout or '[{}]')[0]
+        address = bytearray(os.urandom(6))
+        address[0] = (address[0] & 0xfc) | 0x02  # unicast, locally administered
+        address = ':'.join(f'{byte:02x}' for byte in address)
+        if factory:
+            if 'permaddr' not in link and assigned == '0':
+                continue  # it is the factory address
+            run('ip', 'link', 'set', 'dev', device.name, 'address', link.get('permaddr', address), check=False)
+            if _read(device / 'address') == link.get('address', '') + '\n':
+                kept.append(device.name)
+        elif assigned != '1' and 'permaddr' not in link:
+            run('ip', 'link', 'set', 'dev', device.name, 'address', address)
+    return kept
 
 
 def in_chroot():
@@ -707,6 +723,10 @@ def command_apply(args):
               'blocking all network traffic. Run "arche-tunnel set" again or "arche-tunnel off".', file=sys.stderr)
         if args.boot:
             load_rules(BLOCK_ALL)
+            try:  # nftables.service loads this file when it starts
+                write_file(root / KILL_SWITCH, BLOCK_ALL, 0o600)
+            except OSError:
+                pass
         return 1
     if args.boot:
         run('nft', '-f', str(root / KILL_SWITCH))
@@ -716,6 +736,10 @@ def command_apply(args):
         apply_sysctls(root)
         if changed:
             run('systemctl', 'try-restart', 'arche-tunnel.service', check=False)
+        running = [unit.removesuffix('.service') for unit in CONTAINER_SERVICES if active(unit)]
+        if running:
+            print(f'arche-tunnel: {" and ".join(running)} still running with the old limits for containers. '
+                  f'Run "systemctl restart {" ".join(running)}" to apply the new ones.')
     return 0
 
 
@@ -755,22 +779,32 @@ def command_off(args):
     # earlier run may have stopped the services, so enabled ones start as well.
     start = [unit for unit in NETWORK_SERVICES if active(unit) or enabled(unit)]
     load_rules(BLOCK_ALL)
-    run('systemctl', 'stop', 'arche-tunnel.service', check=False)
-    unconfigure(root)
+    try:
+        unconfigure(root)
+    except OSError as error:
+        raise SystemExit(f'arche-tunnel: cannot change the configuration ({error.strerror}). Everything stays blocked; '
+                         'run "arche-tunnel off" again when the disk can be written.')
     run('systemctl', 'daemon-reload', check=False)
-    # Stopping the kill switch unit stops the network services that require it;
-    # they start again below, after the tables are gone, with the normal configuration.
-    run('systemctl', 'stop', 'arche-kill-switch.service', check=False)
-    forget(root)
-    load_rules(''.join(f'table {family} {TABLE}\ndelete table {family} {TABLE}\n' for family in FAMILIES))
+    # They start again below, after the tables are gone, with the normal configuration.
+    run('systemctl', 'stop', 'arche-tunnel.service', *NETWORK_SERVICES, 'arche-kill-switch.service', check=False)
+    # Nothing may link the time with the tunnel to the host name that DHCP sends
+    # next: no address, and no connection that would try to go on directly.
     # networkd leaves netdevs it created when their file is gone.
     run('ip', 'link', 'delete', TUN, check=False, quiet=True)
+    run('ss', '--kill', '--tcp', '--udp', 'not', 'dst', '127.0.0.0/8', check=False, quiet=True)
+    kept = reset_interfaces(factory=True)
+    forget(root)
+    load_rules(''.join(f'table {family} {TABLE}\ndelete table {family} {TABLE}\n' for family in FAMILIES))
     for key in ('all', 'default'):
         for name in (f'ipv6/conf/{key}/disable_ipv6', f'ipv4/conf/{key}/arp_ignore', f'ipv4/conf/{key}/arp_announce'):
             try:
                 Path('/proc/sys/net', name).write_text('0\n')
             except OSError:
                 pass  # no IPv6 in this kernel
+    if kept:
+        print(f'Tunnel off. {", ".join(kept)} could not change the MAC address used with the tunnel, so the network '
+              'stays down. Restart the computer.')
+        return
     for unit in start:
         run('systemctl', 'start', unit, check=False)
     print('Tunnel off. Traffic now goes out directly, and the network can see where it goes.')
@@ -789,6 +823,13 @@ def base_chains(family):
     if result.returncode:
         return {}
     return {item['chain']['name']: item['chain'] for item in json.loads(result.stdout)['nftables'] if 'chain' in item}
+
+
+def blocks_everything():
+    """True when the loaded rules let nothing out: "off" was interrupted or the configuration is damaged."""
+    egress = subprocess.run(['nft', 'list', 'table', 'netdev', TABLE], capture_output=True, text=True, check=False).stdout
+    output = subprocess.run(['nft', 'list', 'chain', 'inet', TABLE, 'output'], capture_output=True, text=True, check=False).stdout
+    return kill_switch_state(None) and 'skuid' not in egress + output
 
 
 def kill_switch_state(server):
@@ -827,10 +868,15 @@ def command_status(args):
     if not configured(root) and not tables:
         print('Kill switch: OFF. The tunnel is not configured; traffic goes out directly.')
         return 3
-    guarded = kill_switch_state(server)
+    blocked = blocks_everything()
+    guarded = blocked or (server is not None and kill_switch_state(server))
     # xray0 has a carrier only while Xray is attached to it.
     tunnel = active('arche-tunnel.service') and _read(Path(f'/sys/class/net/{TUN}/carrier')) == '1\n'
-    if guarded:
+    if blocked:
+        print('Kill switch: BLOCKING EVERYTHING. Nothing leaves this machine, and there is no tunnel.')
+        print('             "arche-tunnel off" did not finish, or the configuration is damaged.')
+        print('             Run "arche-tunnel off" again, or "arche-tunnel set" with the link.')
+    elif guarded:
         print('Kill switch: ACTIVE. Nothing leaves this machine except through the tunnel.')
     else:
         print('Kill switch: NOT ACTIVE. Traffic can leave this machine outside the tunnel!')
@@ -851,7 +897,7 @@ def command_status(args):
     if rules.exists() and re.search(r'^\s*flush\s+ruleset', rules.read_text(), re.M):
         print('Warning:     /etc/nftables.conf flushes all tables. nftables.service reloads the kill switch in the same '
               'transaction, but "nft -f /etc/nftables.conf" by hand removes it.')
-    if not guarded or files:
+    if blocked or not guarded or files:
         return 2
     return 0 if tunnel else 1
 

@@ -328,7 +328,7 @@ assert ini('00-arche-tunnel-ether.network')['Match'] == {'Type': ['ether'], 'Kin
 assert ini('00-arche-tunnel-wlan.network')['Match'] == {'WLANInterfaceType': ['station']}
 assert ini('00-arche-tunnel-ether.link')['Link']['MACAddressPolicy'] == ['random']
 xray0 = ini('00-arche-tunnel-xray0.network')
-assert xray0['Link'] == {'RequiredForOnline': ['no']}, 'networkd brings the persistent TUN up'
+assert xray0['Link'] == {'RequiredForOnline': ['yes']}, 'network-online.target waits for the tunnel only'
 assert xray0['Network']['IgnoreCarrierLoss'] == ['yes'] and xray0['Network']['ConfigureWithoutCarrier'] == ['yes']
 assert xray0['Match'] == {'Name': ['xray0']} and xray0['Network']['Address'] == ['198.18.0.1/30']
 assert xray0['Route'] == {'Destination': ['0.0.0.0/0'], 'Table': ['7353']}
@@ -521,6 +521,7 @@ with tempfile.TemporaryDirectory() as directory:
         with patch.object(tunnel, 'require_root'), patch.object(tunnel, 'active', return_value=False), \
                 patch.object(tunnel, 'enabled', side_effect=lambda unit: unit != 'iwd.service'), \
                 patch.object(tunnel, 'run', step), patch.object(tunnel, 'load_rules', load), \
+                patch.object(tunnel, 'reset_interfaces', side_effect=lambda factory: step('reset') or []), \
                 patch.object(tunnel, 'MANAGED_LINKS', links), patch.object(tunnel, 'XRAY_CONFIG', live['XRAY_CONFIG']), \
                 patch.object(tunnel, 'KILL_SWITCH', live['KILL_SWITCH']), patch.object(Path, 'write_text', return_value=2):
             try:
@@ -529,12 +530,24 @@ with tempfile.TemporaryDirectory() as directory:
             except KeyboardInterrupt:
                 assert tables != 'none' or not tunnel.configured(Path('/')), stop_at
                 assert tables == 'blocked' or stop_at == 1 or not tunnel.configured(Path('/')), stop_at
+                # nftables.service would load the file now.
+                assert stop_at == 1 or not rules_file.exists() or rules_file.read_text() == tunnel.BLOCK_ALL, stop_at
             stop_at = 0
             started.clear()
             assert run_cli('off')[0] == 0
             assert tables == 'none' and not tunnel.configured(Path('/')) and started == [
                 'systemd-networkd.service', 'systemd-resolved.service', 'systemd-timesyncd.service'], (started, tables)
     assert 8 < steps < 20, steps
+    # An interface that keeps the address it had with the tunnel stays down.
+    assert run_cli('set', '--root', directory, '-', stdin=BASE)[0] == 0
+    with patch.object(tunnel, 'require_root'), patch.object(tunnel, 'active', return_value=True), \
+            patch.object(tunnel, 'run') as run, patch.object(tunnel, 'load_rules'), \
+            patch.object(tunnel, 'reset_interfaces', return_value=['eth7']), \
+            patch.object(tunnel, 'MANAGED_LINKS', links), patch.object(tunnel, 'XRAY_CONFIG', live['XRAY_CONFIG']), \
+            patch.object(tunnel, 'KILL_SWITCH', live['KILL_SWITCH']), patch.object(Path, 'write_text', return_value=2):
+        code, out, err = run_cli('off')
+        assert code == 0 and 'eth7' in out and 'Restart the computer' in out
+        assert not [args for args in run.call_args_list if args.args[:2] == ('systemctl', 'start')]
     extra.unlink()
     # A missing packaged file stops "set" before anything is written.
     (root / 'usr/lib/arche-tunnel/sysctl.conf').unlink()
@@ -548,7 +561,9 @@ with patch.object(tunnel, 'require_root'), patch.object(tunnel, 'configured', re
         patch.object(tunnel, 'uids', return_value=(968, 976)), patch.object(tunnel, 'load_rules', loaded.append), \
         patch.object(tunnel, 'run', side_effect=lambda *command, **kwargs: commands.append(command)), \
         patch.object(tunnel, 'stored_server', side_effect=ValueError('bad json')):
-    assert run_cli('apply', '--boot')[0] == 1
+    with patch.object(tunnel, 'write_file') as write:
+        assert run_cli('apply', '--boot')[0] == 1
+        write.assert_called_once_with(Path('/etc/arche-tunnel/kill-switch.nft'), tunnel.BLOCK_ALL, 0o600)
     assert loaded == [tunnel.BLOCK_ALL] and not commands
     loaded.clear()
     assert run_cli('apply')[0] == 1 and not loaded, 'after an upgrade the loaded rules stay'
@@ -568,8 +583,10 @@ with patch.object(tunnel, 'require_root'), patch.object(tunnel, 'configured', re
     with patch.object(tunnel, 'in_chroot', return_value=True):
         assert run_cli('apply')[0] == 0 and not commands, 'a chroot never touches the live rules'
     with patch.object(tunnel, 'in_chroot', return_value=False), \
-            patch.object(tunnel, 'loaded_tables', return_value={('inet', 'arche_tunnel')}):
-        assert run_cli('apply')[0] == 0
+            patch.object(tunnel, 'loaded_tables', return_value={('inet', 'arche_tunnel')}), \
+            patch.object(tunnel, 'active', side_effect=lambda unit: unit == 'docker.service'):
+        code, out, err = run_cli('apply')
+        assert code == 0 and 'systemctl restart docker"' in out
     assert commands == [('nft', '-f', '/etc/arche-tunnel/kill-switch.nft'), ('systemctl', 'daemon-reload'),
                         ('/usr/lib/systemd/systemd-sysctl', '/etc/sysctl.d/99-arche-tunnel.conf'),
                         ('systemctl', 'try-restart', 'arche-tunnel.service')]
@@ -583,6 +600,15 @@ for is_configured, state, expected in ((False, False, 0), (True, True, 0), (True
         assert run_cli('guard')[0] == expected
         # And pacman does not remove the package while the tunnel is on.
         assert run_cli('removal-check')[0] == int(is_configured)
+# Status: "ACTIVE" only for the rules of the configured server.
+for stored, blocked, state, expected in ((server, False, True, 'ACTIVE'), (None, True, True, 'BLOCKING EVERYTHING'),
+                                         (server, True, False, 'BLOCKING EVERYTHING'), (None, False, True, 'NOT ACTIVE'),
+                                         (server, False, False, 'NOT ACTIVE')):
+    with patch.object(tunnel, 'require_root'), patch.object(tunnel, 'configured_server', return_value=stored), \
+            patch.object(tunnel, 'loaded_tables', return_value={('inet', 'arche_tunnel')}), patch.object(tunnel, 'active', return_value=False), \
+            patch.object(tunnel, 'blocks_everything', return_value=blocked), patch.object(tunnel, 'kill_switch_state', return_value=state):
+        code, out, err = run_cli('status')
+        assert code == 2 and out.startswith(f'Kill switch: {expected}.'), (stored, blocked, state, out)
 
 print('Tunnel share links, configuration, kill switch and units passed')
 sys.exit(0)

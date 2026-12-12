@@ -6,7 +6,9 @@
 Name=xray0
 
 [Link]
-RequiredForOnline=no
+# The only interface that network-online.target waits for, so services such as
+# Docker start when Xray is attached. That does not need a cable or Wi-Fi.
+RequiredForOnline=yes
 
 [Network]
 Address=198.18.0.1/30

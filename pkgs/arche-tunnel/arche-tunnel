@@ -259,6 +259,8 @@ MARK = '0x10000000'
 # listed here (or a new one) is treated as hardware: it can send nothing.
 VIRTUAL_KINDS = ('bridge', 'veth', 'tun', 'macvlan', 'macvtap', 'ipvlan', 'ipvtap', 'vlan', 'dummy', 'bond',
                  'team', 'wireguard', 'vxlan', 'geneve', 'vrf', 'ifb')
+# Set on frames that a bridge received from a physical interface in it.
+FROM_LAN = '0x20000000'
 # Interfaces that may forward into the tunnel: container and VM bridges, veth and tap.
 FORWARD_KINDS = ('bridge', 'veth', 'tun')
 
@@ -314,6 +316,9 @@ table inet {TABLE} {{
 
 	chain forward {{
 		type filter hook forward priority filter; policy drop;
+		# A bridge can contain a physical interface: what came in there is the
+		# local network's, although the bridge itself is a virtual interface.
+		meta mark & {FROM_LAN} == {FROM_LAN} drop
 		ct state invalid drop
 		# Containers and virtual machines reach the network only through the tunnel.
 		# Nothing from a physical interface is forwarded: the local network cannot
@@ -333,6 +338,14 @@ table inet {TABLE} {{
 # Bridged frames never reach the inet hooks. Let them pass only between virtual
 # ports (containers, virtual machines); a bridged physical interface carries nothing.
 table bridge {TABLE} {{
+	# What comes from any other port may be addressed to this machine as a
+	# router. Marked here, and dropped in the inet forward chain.
+	chain prerouting {{
+		type filter hook prerouting priority filter; policy accept;
+		meta iifkind {{ "veth", "tun" }} return
+		meta mark set meta mark or {FROM_LAN}
+	}}
+
 	chain forward {{
 		type filter hook forward priority filter; policy drop;
 		iifname {{ "veth*", "vnet*", "tap*" }} oifname {{ "veth*", "vnet*", "tap*" }} accept
@@ -726,9 +739,11 @@ def kill_switch_state(server):
     if any(inet.get(hook, {}).get('hook') != hook or inet[hook].get('policy') != 'drop'
            for hook in ('input', 'forward', 'output')):
         return False
-    bridge = base_chains('bridge').get('forward', {})
+    bridge = base_chains('bridge')
     egress = base_chains('netdev').get('egress', {})
-    if bridge.get('policy') != 'drop' or egress.get('hook') != 'egress' or egress.get('policy') != 'drop':
+    if bridge.get('forward', {}).get('policy') != 'drop' or 'prerouting' not in bridge:
+        return False
+    if egress.get('hook') != 'egress' or egress.get('policy') != 'drop':
         return False
     listing = subprocess.run(['nft', 'list', 'chain', 'inet', TABLE, 'output'], capture_output=True, text=True, check=False).stdout
     return server is None or f'ip daddr {server["address"]} tcp dport {server["port"]}' in listing

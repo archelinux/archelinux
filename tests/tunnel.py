@@ -190,7 +190,12 @@ egress = rules.split('table netdev arche_tunnel {')[1]
 assert egress.index(f'ether type 0x888e meta oifkind {VIRTUAL} drop') < egress.index(f'meta oifkind {VIRTUAL} accept')
 hooks = r'type filter hook (\w+)(?: devices = \{ "\*" \})? priority filter; policy (\w+);'
 assert re.findall(hooks, rules) == [
-    ('input', 'drop'), ('forward', 'drop'), ('output', 'drop'), ('forward', 'drop'), ('output', 'accept'), ('egress', 'drop')]
+    ('input', 'drop'), ('forward', 'drop'), ('output', 'drop'), ('prerouting', 'accept'), ('forward', 'drop'), ('output', 'accept'), ('egress', 'drop')]
+# What a bridge receives from a physical interface in it is marked, and dropped before any accept.
+bridge = rules.split('table bridge arche_tunnel {')[1]
+assert re.search(r'policy accept;\n\t\tmeta iifkind \{ "veth", "tun" \} return\n\t\tmeta mark set meta mark or 0x20000000\n\t\}', bridge)
+forward = rules.split('chain forward {')[1]
+assert forward.index('meta mark & 0x20000000 == 0x20000000 drop') < forward.index('accept')
 assert 'meta mark set meta mark or 0x10000000' in rules.split('table arp arche_tunnel {')[1]
 for family in tunnel.FAMILIES:
     assert rules.index(f'delete table {family} arche_tunnel') < rules.index(f'table {family} arche_tunnel {{')

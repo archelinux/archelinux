@@ -6,7 +6,7 @@ import subprocess
 import sys
 
 from archinstall.lib.log import logger
-from archinstall.lib.menu.helpers import Selection
+from archinstall.lib.menu.helpers import Input, Loading, Notify, Selection
 from archinstall.tui.menu_item import MenuItem, MenuItemGroup
 from archinstall.tui.result import ResultType
 
@@ -140,6 +140,7 @@ def installation_review(config):
                   'Kernels: ' + ', '.join(config.kernels),
                   'Always installed: ' + ', '.join(ALWAYS_INSTALLED),
                   'Software: ' + (', '.join(config.arche_tools) or 'none')])
+    lines.append(tunnel_summary())
     lines.append(f'Hostname: {config.hostname}   Time zone: {config.timezone}')
     for settings in (config.auth_config, config.network_config, config.bootloader_config, config.profile_config,
                      config.locale_config, config.swap, config.app_config):
@@ -238,6 +239,64 @@ async def select_tools(preset):
     if result.type_ == ResultType.Reset:
         return []
     return result.get_values() if result.type_ == ResultType.Selection else preset
+
+
+# The share link holds the server's secrets. It lives only in this process: never
+# in ArchConfig, the saved configuration, the debug log or a command line.
+TUNNEL = {'link': None, 'summary': None}
+TUNNEL_HEADER = ('Optional: send all traffic of this live system and the installed system through your Xray server '
+                 '(VLESS REALITY), with a kill switch that blocks everything else. Paste a vless:// share link whose '
+                 'address is an IPv4 address. Until you do, this live system uses the network directly: '
+                 'for privacy, boot with the cable unplugged and join Wi-Fi only after this step.')
+
+
+def tunnel_command(*args, link=None):
+    return subprocess.run(['arche-tunnel', *args], input=link, capture_output=True, text=True, check=False)
+
+
+def start_live_tunnel(link):
+    """Turn on the tunnel and kill switch in the live system, then wait for a connection."""
+    started = tunnel_command('set', '-', link=link)
+    if started.returncode:
+        return False, ('The tunnel did not start: ' + started.stderr.strip().removeprefix('arche-tunnel: ')
+                       + '\nCheck with arche-tunnel status on another console (Alt+F2).')
+    if tunnel_command('test', '--wait', '45').returncode:
+        return False, ('The kill switch is on, but the tunnel does not connect, so nothing reaches the network. '
+                       'Check the link and the server, then enter the link again. To install without the tunnel, '
+                       'restart the computer.')
+    return True, 'Tunnel on. This live system and the installed system send everything through the server.'
+
+
+async def select_tunnel(preset):
+    while True:
+        result = await Input(header=TUNNEL_HEADER, placeholder='vless://', password=True, allow_skip=True).show()
+        link = result.get_value().strip() if result.type_ == ResultType.Selection and result.has_data() else ''
+        if not link:
+            return preset
+        checked = tunnel_command('check', '-', link=link)
+        if checked.returncode:
+            await Notify(checked.stderr.strip().removeprefix('arche-tunnel: ')).show()
+            continue
+        # From here the live system is behind the kill switch, whether or not the tunnel connects.
+        TUNNEL['link'], TUNNEL['summary'] = link, checked.stdout.strip()
+        outcome = await Loading(header='Starting the tunnel and the kill switch', data_callback=lambda: start_live_tunnel(link)).show()
+        _, message = outcome.get_value()
+        await Notify(message).show()
+        return TUNNEL['summary']
+
+
+def preview_tunnel(item):
+    if TUNNEL['summary']:
+        return (f'All traffic goes through {TUNNEL["summary"]}.\nThe kill switch is on in this live system, and '
+                'the installed system starts with it. DNS, time sync and downloads use the tunnel. '
+                'Remove it later with: sudo arche-tunnel off')
+    return 'Off: traffic goes out directly.\n\n' + TUNNEL_HEADER
+
+
+def tunnel_summary():
+    if TUNNEL['summary']:
+        return f'Tunnel: all traffic through {TUNNEL["summary"]}, with the kill switch from the first boot.'
+    return 'Tunnel: off.'
 
 
 def normalize_tools(tools):
@@ -353,6 +412,8 @@ def package_plan(config):
         packages.append('nvidia-utils')
     if selected_browser(config):
         packages.append('xdg-utils')
+    if TUNNEL['link']:
+        packages.append('arche-tunnel')
     return list(dict.fromkeys(packages))
 
 
@@ -495,6 +556,18 @@ def prepare_target(installation, config):
         installation.enable_service('greetd.service')
     if 'bluez' in packages:
         installation.enable_service('bluetooth.service')
+    if TUNNEL['link']:
+        configure_tunnel(target)
+
+
+def configure_tunnel(target):
+    """Write the tunnel and kill switch into the target so its first boot is tunneled."""
+    # The link goes through standard input: never on a command line, in the
+    # archinstall log or in the saved configuration.
+    result = subprocess.run(['arch-chroot', str(target), 'arche-tunnel', 'set', '--offline', '-'],
+                            input=TUNNEL['link'], capture_output=True, text=True, check=False)
+    if result.returncode:
+        raise RuntimeError('arche-tunnel could not configure the tunnel on the new system: ' + result.stderr.strip())
 
 
 def setup_network(installation, config):

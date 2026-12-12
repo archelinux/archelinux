@@ -493,3 +493,87 @@ with TemporaryDirectory() as logs:
     finally:
         arche_log.logger.path, arche_log.logger.quiet = saved_path, saved_quiet
 print('Quiet install output, failure tail and one-line pause passed')
+
+# Tunnel step: the share link stays in memory, reaches arche-tunnel only on
+# standard input and never enters the configuration.
+import asyncio
+from archinstall import arche
+from archinstall.tui.result import Result, ResultType
+
+tunnel_item = next(item for item in menu._item_group.items if item.text == 'Tunnel')
+assert tunnel_item.key is None and tunnel_item.action is arche.select_tunnel
+assert arche.TUNNEL == {'link': None, 'summary': None} and arche.tunnel_summary() == 'Tunnel: off.'
+assert 'arche-tunnel' not in package_plan(config)
+link = 'vless://0e3f6c8a-1b2c-4d5e-8f90-123456789abc@192.0.2.10:443?security=reality&sni=www.example.com&pbk=' + 'A' * 43 + '&flow=xtls-rprx-vision'
+inputs = [Result(ResultType.Selection, _data='vless://bad'), Result(ResultType.Selection, _data=f'  {link}\n')]
+notices, commands = [], []
+
+
+def fake_run(command, input=None, **kwargs):
+    commands.append((command, input))
+    if command[1:] == ['check', '-'] and input != link:
+        return subprocess.CompletedProcess(command, 2, '', 'arche-tunnel: the link is not valid.\n')
+    return subprocess.CompletedProcess(command, 0, '192.0.2.10:443 (VLESS REALITY, cover site www.example.com)\n', '')
+
+
+class FakeInput:
+    def __init__(self, **kwargs):
+        assert kwargs['password'] is True
+
+    async def show(self):
+        return inputs.pop(0)
+
+
+class FakeNotify:
+    def __init__(self, header):
+        notices.append(header)
+
+    async def show(self):
+        return Result.true()
+
+
+class FakeLoading:
+    def __init__(self, header=None, data_callback=None):
+        self.callback = data_callback
+
+    async def show(self):
+        return Result(ResultType.Selection, _data=self.callback())
+
+
+with patch('archinstall.arche.subprocess.run', side_effect=fake_run), patch('archinstall.arche.Input', FakeInput), \
+        patch('archinstall.arche.Notify', FakeNotify), patch('archinstall.arche.Loading', FakeLoading):
+    summary = asyncio.run(arche.select_tunnel(None))
+assert summary == '192.0.2.10:443 (VLESS REALITY, cover site www.example.com)'
+assert notices == ['the link is not valid.', 'Tunnel on. This live system and the installed system send everything through the server.']
+assert [command for command, _ in commands] == [['arche-tunnel', 'check', '-'], ['arche-tunnel', 'check', '-'],
+                                                ['arche-tunnel', 'set', '-'], ['arche-tunnel', 'test', '--wait', '45']]
+assert all(link not in ' '.join(command) for command, _ in commands)
+assert arche.TUNNEL == {'link': link, 'summary': summary}
+assert 'arche-tunnel' in package_plan(config)
+assert link not in str(config.safe_config()) and 'pbk' not in config.user_config_to_json()
+assert arche.tunnel_summary().startswith('Tunnel: all traffic through 192.0.2.10:443') and summary in arche.preview_tunnel(tunnel_item)
+with patch('archinstall.arche.subprocess.run', return_value=subprocess.CompletedProcess([], 0, '', '')) as run:
+    arche.configure_tunnel(Path('/mnt'))
+    run.assert_called_once_with(['arch-chroot', '/mnt', 'arche-tunnel', 'set', '--offline', '-'],
+                                input=link, capture_output=True, text=True, check=False)
+with patch('archinstall.arche.subprocess.run', return_value=subprocess.CompletedProcess([], 1, '', 'failed')):
+    try:
+        arche.configure_tunnel(Path('/mnt'))
+        raise AssertionError('a failed tunnel setup must stop the installation')
+    except RuntimeError:
+        pass
+# The tunnel does not connect: the link is kept (the kill switch is already on) and the user is told.
+inputs[:] = [Result(ResultType.Selection, _data=link)]
+notices.clear()
+with patch('archinstall.arche.subprocess.run', side_effect=lambda command, **kwargs: subprocess.CompletedProcess(
+        command, 1 if command[1] == 'test' else 0, summary, '')), patch('archinstall.arche.Input', FakeInput), \
+        patch('archinstall.arche.Notify', FakeNotify), patch('archinstall.arche.Loading', FakeLoading):
+    assert asyncio.run(arche.select_tunnel(None)) == summary
+assert notices[0].startswith('The kill switch is on, but the tunnel does not connect')
+# Skipping keeps the previous choice and runs nothing.
+inputs[:] = [Result(ResultType.Skip)]
+with patch('archinstall.arche.subprocess.run') as run, patch('archinstall.arche.Input', FakeInput):
+    assert asyncio.run(arche.select_tunnel('kept')) == 'kept'
+    run.assert_not_called()
+arche.TUNNEL.update(link=None, summary=None)
+print('Tunnel step passed')

@@ -23,6 +23,9 @@ if local_repo := os.environ.get('ARCHE_TEST_LOCAL_REPO'):
 if mirrorlist := os.environ.get('ARCHE_TEST_MIRRORLIST'):
     # Test-only: pin mirrors when the default ones stall from the test host.
     shutil.copyfile(mirrorlist, share / 'mirrorlist')
+if cache_server := os.environ.get('ARCHE_TEST_CACHE_SERVER'):
+    # Test-only: a package cache the guest reaches before the mirrors, such as http://10.0.2.2:8077.
+    (share / 'cache-server').write_text(cache_server + '\n')
 desktop = os.environ.get('ARCHE_TEST_DESKTOP')
 if desktop:
     # Test another desktop choice from the installer's Desktop menu (niri, hyprland, sway).

@@ -13,6 +13,11 @@ export PYTHONPATH=/usr/share/arche/installer
 if [[ -r $share/mirrorlist ]]; then
   cp "$share/mirrorlist" /etc/pacman.d/mirrorlist
 fi
+if [[ -r $share/cache-server ]]; then
+  # Test-only: fetch packages from the test host's cache first and never time out.
+  sed -i '/^\[options\]/a DisableDownloadTimeout' /etc/pacman.conf
+  sed -i "/^\[\(core\|extra\|multilib\)\]/a CacheServer = $(< "$share/cache-server")" /etc/pacman.conf
+fi
 if [[ -d $share/localrepo ]]; then
   # Test-only: unpublished packages from this checkout take priority over the channel.
   sed -i '0,/^\[core\]/s//[arche-local]\nSigLevel = Optional TrustAll\nServer = file:\/\/\/run\/arche-test\/localrepo\n\n[core]/' /etc/pacman.conf

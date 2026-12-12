@@ -521,6 +521,8 @@ def fake_run(command, input=None, **kwargs):
 class FakeInput:
     def __init__(self, **kwargs):
         assert kwargs['password'] is True
+        assert ('The tunnel is on.' in kwargs['header']) == bool(arche.TUNNEL['summary'])
+        assert ('uses the network directly' in kwargs['header']) != bool(arche.TUNNEL['summary'])
         self.refused = kwargs['validator_callback']
 
     async def show(self):

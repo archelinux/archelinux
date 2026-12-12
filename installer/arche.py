@@ -250,6 +250,10 @@ Optional. Leave the field empty for a normal connection.
 
 Takes a vless:// link with REALITY and an IPv4 address. Until you enter one,
 this live system uses the network directly."""
+TUNNEL_ON_HEADER = """The tunnel is on. Leave the field empty to keep it, or enter a vless:// link
+with REALITY and an IPv4 address for another server.
+
+To install without a tunnel, restart the computer."""
 TUNNEL_FILES = [str(TUNNEL_CONFIG), '/etc/arche-tunnel/kill-switch.nft', '/etc/systemd/network/']
 
 
@@ -292,7 +296,7 @@ def start_live_tunnel(link):
 
 
 async def select_tunnel(preset):
-    result = await Input(header=TUNNEL_HEADER, placeholder='vless://', password=True, allow_skip=True,
+    result = await Input(header=TUNNEL_ON_HEADER if TUNNEL['summary'] else TUNNEL_HEADER, placeholder='vless://', password=True, allow_skip=True,
                          validator_callback=check_tunnel_link).show()
     link = result.get_value().strip() if result.type_ == ResultType.Selection and result.has_data() else ''
     if not link:

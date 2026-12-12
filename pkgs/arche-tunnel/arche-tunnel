@@ -63,8 +63,9 @@ B64URL_RE = re.compile(r'[A-Za-z0-9_-]+')
 SHORT_ID_RE = re.compile(r'(?:[0-9a-f]{2}){0,8}')
 SPIDER_X_RE = re.compile(r"/[A-Za-z0-9/._~!$&'()*+,;=:@?%-]{0,255}")
 FLOW = 'xtls-rprx-vision'
-# uTLS presets that match current browsers. Old, rare and randomized ClientHellos stand out.
-FINGERPRINTS = ('chrome', 'firefox', 'safari', 'ios', 'edge', 'random')
+# uTLS presets that match current browsers. Old, rare and randomized ClientHellos stand out;
+# "random" picks another browser at every start, so one machine keeps changing fingerprint.
+FINGERPRINTS = ('chrome', 'firefox', 'safari', 'ios', 'edge')
 REQUIRED = ('security', 'sni', 'pbk', 'flow')
 ACCEPTED = {'type', 'security', 'encryption', 'flow', 'sni', 'fp', 'pbk', 'sid', 'spx', 'pqv'}
 # Parameters some panels always emit, accepted only with values that change nothing.

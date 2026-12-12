@@ -57,7 +57,7 @@ full = tunnel.parse_link(f'  vless://{UUID.upper()}@10.0.2.2:8443/?type=tcp&encr
 assert full['address'] == '10.0.2.2' and full['port'] == 8443 and full['id'] == UUID
 assert full['server_name'] == 'www.example.com' and full['fingerprint'] == 'firefox'
 assert full['short_id'] == '0123abcd' and full['spider_x'] == '/search?q=1' and full['mldsa65_verify'] == PQV
-assert tunnel.parse_link(link(type='raw', fp='random'))['fingerprint'] == 'random'
+assert tunnel.parse_link(link(type='raw', fp='safari'))['fingerprint'] == 'safari'
 
 # Invalid links.
 for text, fragment in [
@@ -99,6 +99,7 @@ for text, fragment in [
     (link(encryption='mlkem768x25519plus.native.0rtt.abc'), 'VLESS encryption'),
     (link(fp='unsafe'), 'Fingerprint'),
     (link(fp='hellogolang'), 'Fingerprint'),
+    (link(fp='random'), 'Fingerprint'),
     (link(fp='randomized'), 'Fingerprint'),
     (link(fp='360'), 'Fingerprint'),
     (link(pbk=PBK[:-1]), 'pbk'),

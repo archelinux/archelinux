@@ -1,6 +1,6 @@
 # Your first ten minutes in archelinux
 
-This walkthrough uses the recommended SwayFX, Foot, tmux and Neovim workspace.
+This walkthrough uses the recommended SwayX, Foot, tmux and Neovim workspace.
 These shortcuts use the Alt key (Sway’s Mod1). Older configurations may use the Super key. Return means Enter.
 You can read the guide and use the terminal offline. The first normal Neovim
 launch needs internet access to install LazyVim and its plugins.

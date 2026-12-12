@@ -2,7 +2,7 @@
 pkgbase=arche-boot
 pkgname=(arche-boot-theme arche-greeter)
 pkgver=1.0.0
-pkgrel=2
+pkgrel=3
 pkgdesc='archelinux boot menu, boot splash and login screen'
 arch=('any')
 url='https://github.com/archelinux/archelinux'
@@ -21,8 +21,8 @@ sha256sums=('c068d88bea628c5b87518794089388ea045ceee9b4d6f256fb5b69f9ebb250a2'
             '171ca247478d932bb6019726e02e8565bc2eff8a7f2a3d82151d58cd94cbcc34'
             'ac724ecb49b63eb43400e895c0ee3cffc259e10a1b9dbd1fee1bc94d7f7c8734'
             'a7f0d14c908f7e0b68ea765499e6ed969088b0a632a3282a896ed62b2ba120dd'
-            'a35aeda487210243ce99663242b4f41515bfe8987a6d6c532315ff12e0cb64de'
-            'c285796f591e8162da2d0ceafc150315e8ed992ce2e612e19be99d04e3deec92')
+            '6b3d704327c3308b38ebc778cc490029eeee236761f9f64d6cdda8471fc2ae44'
+            'd8cf1e42292b77cf90b7df40412868293fb78d1963ef242360adb2ef3859182e')
 
 build() {
   local fonts=/usr/share/fonts/TTF size

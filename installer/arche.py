@@ -1,5 +1,6 @@
 """Archelinux choices for the archinstall guided workflow."""
 from configparser import ConfigParser
+from pathlib import Path
 import shutil
 import subprocess
 
@@ -15,25 +16,14 @@ BROWSER_DEFAULTS = {
     'google-chrome': ('com.google.Chrome.desktop', '/usr/local/bin/arche-chrome'),
 }
 
-# Every desktop shares the same key bindings, bar, launcher, notifications and locking.
-DESKTOP_COMMON = 'foot fuzzel mako swaybg waybar python iproute2 swayidle swaylock xorg-xwayland xdg-desktop-portal-gtk grim slurp wl-clipboard librsvg brightnessctl wireplumber playerctl pipewire pipewire-pulse pipewire-alsa ttf-jetbrains-mono-nerd ttf-nerd-fonts-symbols-mono noto-fonts noto-fonts-emoji'.split()
-# The desktop decides what the login screen starts. 'none' keeps the text console login.
-DESKTOPS = {
-    'arche-swayfx': 'SwayFX   Sway with backdrop blur and rounded corners (default)',
-    'sway': 'Sway     The stock i3-compatible tiling compositor',
-    'niri': 'Niri     Scrollable tiling: windows open in columns on an endless strip',
-    'hyprland': 'Hyprland Dynamic tiling with animations, configured in Lua',
-}
-NO_DESKTOP = 'none'
-DEFAULT_DESKTOP = 'arche-swayfx'
-DESKTOP_NAMES = {'arche-swayfx': 'SwayFX', 'sway': 'Sway', 'niri': 'Niri', 'hyprland': 'Hyprland'}
-DESKTOP_SESSION = {'arche-swayfx': 'sway', 'sway': 'sway', 'niri': 'niri', 'hyprland': 'hyprland'}
-DESKTOP_PACKAGES = {
-    'arche-swayfx': ['xdg-desktop-portal-wlr'],
-    'sway': ['xdg-desktop-portal-wlr'],
-    'niri': ['xwayland-satellite', 'xdg-desktop-portal-gnome'],
-    'hyprland': ['xdg-desktop-portal-hyprland'],
-}
+# SwayX is the one Arche-configured desktop, offered as an archinstall desktop
+# profile next to the stock ones. Stock profiles install exactly as upstream.
+SWAYX = 'SwayX'
+SWAYX_PACKAGES = ['arche-swayfx', 'xdg-desktop-portal-wlr', *DESKTOP_CONTROLS, *'foot fuzzel mako swaybg waybar python iproute2 swayidle swaylock xorg-xwayland xdg-desktop-portal-gtk grim slurp wl-clipboard librsvg brightnessctl wireplumber playerctl pipewire pipewire-pulse pipewire-alsa ttf-jetbrains-mono-nerd ttf-nerd-fonts-symbols-mono noto-fonts noto-fonts-emoji'.split()]
+# Skel entries that configure the SwayX session; other desktops never get them.
+SWAYX_SKEL = {'.config/sway', '.config/waybar', '.config/foot', '.config/fuzzel', '.config/mako', '.zprofile', '.bash_profile'}
+# 2.0 configurations listed the desktop among the tools.
+LEGACY_DESKTOP_TOOLS = ('arche-swayfx', 'sway')
 # Login shell for new accounts: label, path, packages.
 SHELLS = {
     'zsh': ('Zsh with Oh My Zsh, the bureau theme, autosuggestions and syntax highlighting (default)', '/bin/zsh', ['arche-zsh']),
@@ -142,7 +132,6 @@ def installation_review(config):
             lines.append('Installer disk encryption is off.')
 
     lines.extend(['', f'New accounts use {SHELL_NAMES[chosen_shell(config)]}.',
-                  desktop_summary(config),
                   boot_summary(config),
                   *(['Snapshots: Snapper takes hourly snapshots and one before and after every package update'
                      + ('; GRUB lists them under the snapshots submenu.' if uses_grub(config) else '.')]
@@ -165,24 +154,6 @@ def installation_review(config):
     return '\n'.join(lines)
 
 
-async def select_desktop(preset):
-    items = [MenuItem(label, value=name) for name, label in DESKTOPS.items()]
-    items.append(MenuItem('None     Console only: log in on the text console', value=NO_DESKTOP))
-    group = MenuItemGroup(items, sort_items=False)
-    group.set_selected_by_value(preset)
-    result = await Selection(group, header='Choose the desktop the login screen starts. All of them share the same keys: '
-                             'Alt+Return terminal, Alt+D launcher, Alt+h/j/k/l focus. Your own config files override every default.',
-                             allow_skip=True).show()
-    return result.get_value() if result.type_ == ResultType.Selection else preset
-
-
-def preview_desktop(item):
-    name = item.value
-    if name in DESKTOPS:
-        return DESKTOPS[name].split(maxsplit=1)[1] + '\nStarted by the tuigreet login screen. Press F2 there to pick another installed session.'
-    return 'No graphical desktop. New users log in on the text console.'
-
-
 async def select_shell(preset):
     group = MenuItemGroup([MenuItem(label, value=name) for name, (label, _, _) in SHELLS.items()], sort_items=False)
     group.set_selected_by_value(preset)
@@ -203,53 +174,73 @@ def chosen_shell(config):
     return shell if shell in SHELLS else DEFAULT_SHELL
 
 
-def split_desktop(args_config, tools):
-    """Return the desktop choice and the remaining tools.
+def split_desktop(tools):
+    """Remove 2.0 desktop entries from the tools; report whether there were any."""
+    remaining = [name for name in tools if name not in LEGACY_DESKTOP_TOOLS]
+    return remaining, len(remaining) != len(tools)
 
-    Configurations written by 2.0 and earlier listed the desktop among the
-    tools; an empty tool list there meant a console install.
+
+def swayx_profile_config(gfx_driver=None):
+    """The installer default: the Desktop profile with SwayX selected."""
+    from archinstall.lib.hardware import GfxDriver
+    from archinstall.lib.models.profile import ProfileConfiguration
+    from archinstall.lib.profile.profiles_handler import profile_handler
+
+    desktop = profile_handler.get_profile_by_name('Desktop')
+    desktop.current_selection = [profile_handler.get_profile_by_name(SWAYX)]
+    return ProfileConfiguration(desktop, gfx_driver or GfxDriver.AllOpenSource)
+
+
+def resolve_profile(args_config, profile_config, legacy_desktop, tools):
+    """Pick the profile for a configuration.
+
+    A profile_config entry, even null, applies as in stock archinstall. 2.0
+    configurations have none and chose the desktop in arche_tools; those
+    with Sway, SwayFX or the terminal bundle get SwayX, the rest a console
+    system. Without either key the default is SwayX.
     """
-    listed = [name for name in DESKTOPS if name in tools]
-    tools = [name for name in tools if name not in DESKTOPS]
-    if 'arche_desktop' in args_config:
-        choice = args_config['arche_desktop'] or NO_DESKTOP
-    elif 'arche_tools' in args_config:
-        choice = listed[0] if listed else NO_DESKTOP
-    else:
-        choice = DEFAULT_DESKTOP
-    if choice != NO_DESKTOP and choice not in DESKTOPS:
-        raise ValueError(f'Unknown desktop {choice!r}; choose one of {", ".join([*DESKTOPS, NO_DESKTOP])}')
-    return choice, tools
+    if 'profile_config' in args_config:
+        if not legacy_desktop or SWAYX in desktop_names(profile_config):
+            return profile_config
+        profile = profile_config.profile if profile_config else None
+        if profile and profile.is_desktop_profile():
+            from archinstall.lib.profile.profiles_handler import profile_handler
+
+            others = [p for p in profile.current_selection if p.name != 'Sway']
+            profile.current_selection = [profile_handler.get_profile_by_name(SWAYX), *others]
+            return profile_config
+        return swayx_profile_config(profile_config.gfx_driver if profile_config else None)
+    if 'arche_tools' in args_config and not legacy_desktop and 'arche-tui-stack' not in tools:
+        return None
+    return swayx_profile_config()
 
 
-def chosen_desktop(config):
-    choice = getattr(config, 'arche_desktop', NO_DESKTOP)
-    return choice if choice in DESKTOPS else None
+def desktop_names(profile_config):
+    profile = profile_config.profile if profile_config else None
+    return profile.current_selection_names() if profile and profile.is_desktop_profile() else []
 
 
-def session_name(config):
-    """The compositor arche-session starts, or None for a console install."""
-    if desktop := chosen_desktop(config):
-        return DESKTOP_SESSION[desktop]
-    for name in ('arche-swayfx', 'sway', 'arche-tui-stack', 'niri', 'hyprland'):
-        if name in config.arche_tools + config.packages:
-            return {'niri': 'niri', 'hyprland': 'hyprland'}.get(name, 'sway')
+def swayx_selected(config):
+    return SWAYX in desktop_names(config.profile_config)
+
+
+def arche_login(profile):
+    """SwayX on its own always uses the tuigreet login, so the greeter menu stays off."""
+    return bool(profile) and profile.current_selection_names() == [SWAYX]
+
+
+def profile_error(profile_config):
+    """Reject selections that cannot be installed together."""
+    if {SWAYX, 'Sway'} <= set(desktop_names(profile_config)):
+        return 'Choose SwayX or Sway, not both.'
     return None
-
-
-def desktop_summary(config):
-    if desktop := chosen_desktop(config):
-        return f'Desktop: {DESKTOP_NAMES[desktop]}, started by the login screen.'
-    if session := session_name(config):
-        return f'Desktop: none chosen; {session} from the selected software starts at the login screen.'
-    return 'Desktop: none. Log in on the text console.'
 
 
 async def select_tools(preset):
     group = MenuItemGroup([MenuItem(f'{name}  {description}', value=name)
                            for name, description in TOOLS.items()], sort_items=False)
     group.set_selected_by_value(preset)
-    result = await Selection(group, header='Space toggles a tool. Choose the desktop under Desktop; every desktop includes Foot, Fuzzel, Waybar, audio, screen sharing and locking.',
+    result = await Selection(group, header='Space toggles a tool.',
                              multi=True, enable_filter=True, allow_skip=True, allow_reset=True).show()
     if result.type_ == ResultType.Reset:
         return []
@@ -335,20 +326,17 @@ def snapper_snapshots(config):
 
 
 def login_screen(config):
-    """A graphical session gets the greeter; console installs keep the TTY login."""
-    return session_name(config) is not None
+    """SwayX gets the tuigreet login unless the profile names another greeter."""
+    return swayx_selected(config) and not config.profile_config.greeter
 
 
 def package_plan(config):
     validate_tools(config.arche_tools)
     tools = ['flatpak' if name in FLATHUB_APPS else name for name in config.arche_tools]
     packages = [*ALWAYS_INSTALLED, *SHELLS[chosen_shell(config)][2], *tools]
-    desktops = [name for name in DESKTOPS if name == chosen_desktop(config) or name in config.packages]
-    for desktop in desktops:
-        packages.append(desktop)
-        packages.extend(DESKTOP_PACKAGES[desktop])
-    if 'arche-swayfx' in packages and 'sway' in packages:
-        packages.remove('sway')
+    swayx = swayx_selected(config)
+    if swayx:
+        packages.extend(SWAYX_PACKAGES)
     if snapper_snapshots(config):
         # Snapshot before and after every pacman transaction, not only hourly.
         packages.append('snap-pac')
@@ -358,9 +346,7 @@ def package_plan(config):
         packages.append('grub')
     if login_screen(config):
         packages.append('arche-greeter')
-    if desktops:
-        packages.extend(DESKTOP_COMMON)
-    if desktops or 'arche-tui-stack' in packages + config.packages:
+    if swayx or 'arche-tui-stack' in packages + config.packages:
         packages.extend(DESKTOP_CONTROLS)
     if 'yazi' in packages + config.packages:
         packages.append('udisks2')
@@ -435,6 +421,14 @@ def configure_boot(installation, config):
         set_shell_variables(defaults, GRUB_SETTINGS)
 
 
+def skip_swayx_skel(skel):
+    """A copytree ignore function that leaves out the SwayX session files."""
+    def ignore(directory, names):
+        relative = Path(directory).relative_to(skel)
+        return {name for name in names if (relative / name).as_posix() in SWAYX_SKEL}
+    return ignore
+
+
 def prepare_target(installation, config):
     target = installation.target
     packages = package_plan(config)
@@ -448,7 +442,9 @@ def prepare_target(installation, config):
     browser = selected_browser(config)
     if browser:
         configure_browser(target, browser)
-    shutil.copytree(target / 'usr/share/arche/skel', target / 'etc/skel', dirs_exist_ok=True)
+    skel = target / 'usr/share/arche/skel'
+    shutil.copytree(skel, target / 'etc/skel', dirs_exist_ok=True,
+                    ignore=None if swayx_selected(config) else skip_swayx_skel(skel))
     # /etc/os-release can be a vendor symlink. Replace the link itself.
     identity = target / 'etc/os-release'
     identity.unlink(missing_ok=True)
@@ -464,9 +460,6 @@ def prepare_target(installation, config):
     installation.enable_service('paccache.timer')
     if 'arche-greeter' in packages:
         installation.enable_service('greetd.service')
-        session = target / 'etc/arche/session'
-        session.parent.mkdir(parents=True, exist_ok=True)
-        session.write_text(session_name(config) + '\n')
     if 'bluez' in packages:
         installation.enable_service('bluetooth.service')
 

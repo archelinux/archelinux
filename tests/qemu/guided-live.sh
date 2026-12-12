@@ -45,16 +45,23 @@ else:
     del config['kernels']  # Exercise the default installed kernel choices on new media.
     del config['bootloader_config']  # And the default boot chain: themed GRUB, splash, greeter.
     if Path('/run/arche-test/desktop').exists():
-        config['arche_desktop'] = Path('/run/arche-test/desktop').read_text().strip()
+        # Install another desktop profile the way the Profile menu sets it up, with its default greeter.
+        from archinstall.lib.profile.profiles_handler import profile_handler
+        name = Path('/run/arche-test/desktop').read_text().strip()
+        greeter = profile_handler.get_profile_by_name(name).default_greeter_type
+        config['profile_config'] = {'profile': {'main': 'Desktop', 'details': [name]},
+                                    'gfx_driver': 'All open-source', 'greeter': greeter.value if greeter else None}
 Path('/run/arche-qa.json').write_text(json.dumps(config))
 PY
+swayx=true
+[[ ! -r $share/desktop || $(< "$share/desktop") == SwayX ]] || swayx=false
 /root/arche-install --silent --config /run/arche-qa.json --skip-ntp --skip-wkd --skip-wifi-check --skip-version-check
 sed -i '/^\[arche-local\]$/,/^$/d' /mnt/etc/pacman.conf  # Test-only repository stays on the live medium.
 if [[ ! -d $share/candidate ]]; then
   [[ $(uname -r) == *-lts && ! -e /usr/share/arche/repo ]]
   [[ $(arch-chroot /mnt pacman-conf --repo arche Server) == https://raw.githubusercontent.com/archelinux/archelinux/rolling-channel/stable ]]
-  arch-chroot /mnt pacman -Q linux-lts linux-zen iwd wiremix bluez android-tools android-udev libmtp fastfetch go gopls
-  for service in iwd systemd-networkd systemd-resolved bluetooth; do
+  arch-chroot /mnt pacman -Q linux-lts linux-zen iwd android-tools android-udev libmtp fastfetch go gopls
+  for service in iwd systemd-networkd systemd-resolved; do
     systemctl --root=/mnt is-enabled "$service"
   done
   if systemctl --root=/mnt is-enabled NetworkManager; then exit 1; fi
@@ -67,7 +74,7 @@ if [[ ! -d $share/candidate ]]; then
     test -s "/mnt/boot/initramfs-$kernel.img"
     arch-chroot /mnt lsinitcpio "/boot/initramfs-$kernel.img" | grep -Fx usr/share/plymouth/themes/arche/arche.script
   done
-  arch-chroot /mnt pacman -Q grub plymouth arche-boot-theme arche-greeter greetd-tuigreet
+  arch-chroot /mnt pacman -Q grub plymouth arche-boot-theme
   grep -Fx 'GRUB_THEME="/boot/grub/themes/arche/theme.txt"' /mnt/etc/default/grub
   grep -Fx 'GRUB_DISTRIBUTOR="archelinux"' /mnt/etc/default/grub
   test -f /mnt/boot/grub/themes/arche/theme.txt
@@ -75,13 +82,23 @@ if [[ ! -d $share/candidate ]]; then
   grep -E "linux.*vmlinuz-linux-zen.* splash" /mnt/boot/grub/grub.cfg
   grep -E '^HOOKS=.*plymouth' /mnt/etc/mkinitcpio.conf
   [[ $(arch-chroot /mnt plymouth-set-default-theme) == arche ]]
-  systemctl --root=/mnt is-enabled greetd.service
   test -L /mnt/etc/systemd/system/display-manager.service
+  if [[ $swayx == true ]]; then
+    arch-chroot /mnt pacman -Q arche-greeter greetd-tuigreet wiremix bluez
+    systemctl --root=/mnt is-enabled greetd.service bluetooth.service
+  else
+    # A stock profile gets its own greeter and none of the SwayX session.
+    if arch-chroot /mnt pacman -Q arche-greeter; then exit 1; fi
+    if arch-chroot /mnt pacman -Q arche-swayfx; then exit 1; fi
+    test ! -e /mnt/home/tester/.config/sway
+    test ! -e /mnt/home/tester/.zprofile
+  fi
 fi
 cmp /mnt/usr/share/arche/zshrc /mnt/home/tester/.zshrc
 [[ $(findmnt -no FSTYPE --mountpoint /mnt) == xfs ]]
 [[ $(cat /mnt/etc/hostname) == archelinux ]]
-arch-chroot /mnt pacman -Q arche-swayfx swayfx arche-zsh neovim
+arch-chroot /mnt pacman -Q arche-zsh neovim
+if [[ $swayx == true ]]; then arch-chroot /mnt pacman -Q arche-swayfx swayfx; fi
 arch-chroot /mnt pacman -Si arche/arche-cuda
 if arch-chroot /mnt pacman -Q cuda; then exit 1; fi
 cmp /mnt/usr/share/arche/skel/.config/nvim/colors/archevim.lua /mnt/home/tester/.config/nvim/colors/archevim.lua
@@ -91,7 +108,7 @@ arch-chroot /mnt getent passwd tester | grep -F /bin/zsh
 if [[ -f /mnt/etc/greetd/arche.toml ]]; then
   # Log in once through greetd; after logout the guest shows the login screen.
   printf '\n[initial_session]\nuser = "tester"\ncommand = "arche-session"\n' >> /mnt/etc/greetd/arche.toml
-else
+elif [[ ! -L /mnt/etc/systemd/system/display-manager.service ]]; then
   mkdir -p /mnt/etc/systemd/system/getty@tty1.service.d
   cat > /mnt/etc/systemd/system/getty@tty1.service.d/test.conf <<'GETTY'
 [Service]
@@ -103,37 +120,29 @@ cat > /mnt/usr/local/bin/arche-qa-desktop <<'CHECK'
 #!/usr/bin/env bash
 set -eu
 exec > /dev/ttyS0 2>&1
-trap 'journalctl -b -u getty@tty1.service -u greetd.service -n 80 --no-pager' ERR
+trap 'journalctl -b -u getty@tty1.service -u display-manager.service -n 80 --no-pager' ERR
 [[ $(uname -n) == archelinux ]]
 XDG_RUNTIME_DIR=/run/user/$(id -u tester)
 export XDG_RUNTIME_DIR
-session=sway
-[[ ! -r /etc/arche/session ]] || session=$(< /etc/arche/session)
-socket=
-for _ in {1..100}; do
-  case $session in
-    sway) socket=$(find "$XDG_RUNTIME_DIR" -maxdepth 1 -name 'sway-ipc.*.sock' -print -quit 2>/dev/null || true) ;;
-    niri) socket=$(find "$XDG_RUNTIME_DIR" -maxdepth 1 -name 'niri.*.sock' -print -quit 2>/dev/null || true) ;;
-    hyprland) socket=$(find "$XDG_RUNTIME_DIR/hypr" -name '.socket.sock' -print -quit 2>/dev/null || true) ;;
-  esac
-  if [[ -S $socket ]] && pgrep -u tester -x waybar; then break; fi
-  sleep 1
-done
-test -S "$socket"
-pgrep -u tester -x waybar
-compositor() {
-  case $session in
-    sway) runuser -u tester -- env XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" SWAYSOCK="$socket" swaymsg "$@" ;;
-    niri) runuser -u tester -- env XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" NIRI_SOCKET="$socket" niri msg "$@" ;;
-    hyprland) runuser -u tester -- env XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
-      HYPRLAND_INSTANCE_SIGNATURE="$(basename "$(dirname "$socket")")" hyprctl "$@" ;;
-  esac
-}
-case $session in
-  sway) compositor -t get_outputs ;;
-  niri) compositor outputs ;;
-  hyprland) compositor monitors ;;
-esac
+# SwayX logs in through greetd (or, on the 2.0 baseline, the TTY); stock profiles stop at their greeter.
+swayx=false
+if [[ -f /etc/greetd/arche.toml || ! -L /etc/systemd/system/display-manager.service ]]; then swayx=true; fi
+if [[ $swayx == true ]]; then
+  for _ in {1..100}; do
+    SWAYSOCK=$(find "$XDG_RUNTIME_DIR" -maxdepth 1 -name 'sway-ipc.*.sock' -print -quit 2>/dev/null || true)
+    if [[ -S $SWAYSOCK ]] && pgrep -u tester -x waybar; then break; fi
+    sleep 1
+  done
+  test -S "$SWAYSOCK"
+  pgrep -u tester -x waybar
+  runuser -u tester -- env XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" SWAYSOCK="$SWAYSOCK" swaymsg -t get_outputs
+else
+  for _ in {1..120}; do
+    if systemctl is-active -q display-manager.service; then break; fi
+    sleep 1
+  done
+  systemctl is-active display-manager.service
+fi
 if [[ -f /etc/tmpfiles.d/arche-resolved.conf ]]; then
   for service in iwd systemd-networkd systemd-resolved; do
     systemctl is-active "$service"
@@ -146,21 +155,21 @@ if [[ -f /etc/tmpfiles.d/arche-resolved.conf ]]; then
   getent ahostsv4 archlinux.org
 fi
 echo ARCHE_DESKTOP_READY
-if systemctl is-enabled -q greetd.service; then
+if [[ -L /etc/systemd/system/display-manager.service ]]; then
   grep -qw splash /proc/cmdline
   grep -qw quiet /proc/cmdline
   test "$(systemctl show -P Result plymouth-quit-wait.service)" = success
-  sleep 20  # The host captures the desktop before logout.
-  case $session in
-    sway) compositor exit || true ;;
-    niri) compositor action quit --skip-confirmation || true ;;
-    hyprland) compositor dispatch 'hl.dsp.exit()' || pkill -u tester -x Hyprland || true ;;
-  esac
-  for _ in {1..60}; do
-    if pgrep -x tuigreet; then break; fi
-    sleep 1
-  done
-  pgrep -x tuigreet
+  if [[ -f /etc/greetd/arche.toml ]]; then
+    sleep 20  # The host captures the desktop before logout.
+    runuser -u tester -- env XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" SWAYSOCK="$SWAYSOCK" swaymsg exit || true
+    for _ in {1..60}; do
+      if pgrep -x tuigreet; then break; fi
+      sleep 1
+    done
+    pgrep -x tuigreet
+  else
+    sleep 20  # Let the greeter draw before the host captures it.
+  fi
   echo ARCHE_GREETER_READY
 fi
 CHECK

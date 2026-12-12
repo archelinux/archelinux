@@ -1,6 +1,6 @@
 # archelinux
 
-archelinux is a rolling-release Arch-based distro for people who still think in i3 keybindings. Boot the USB, pick a disk and your tools, and log in to a SwayFX desktop with Zsh, tmux and Neovim. The configs are ordinary files in your home directory.
+archelinux is a rolling-release Arch-based distro for people who still think in i3 keybindings. Boot the USB, pick a disk and your tools, and log in to the SwayX desktop with Zsh, tmux and Neovim. The configs are ordinary files in your home directory.
 
 [Download the current installation ISO](https://archelinux.github.io/download/) · [Install guide](docs/getting-started.md) · [Update an installed system](docs/rolling-updates.md) · [Build it yourself](docs/architecture.md)
 
@@ -18,7 +18,7 @@ The installer starts with XFS, optional LUKS encryption, and the Zen and LTS ker
 
 ![Neovim with its file tree open beside Git history and Alacritty](assets/screenshots/archelinux-development.jpg)
 
-![Four SwayFX tiles showing Neovim, btop, Git history and Zsh](assets/screenshots/archelinux-tiling.jpg)
+![Four SwayX tiles showing Neovim, btop, Git history and Zsh](assets/screenshots/archelinux-tiling.jpg)
 
 Twin Blades wallpaper from [dharmx/walls](https://github.com/dharmx/walls/blob/e8d8a42e4fbecb2cf9619995edbc7ce19610bbd8/anime/aeb9uhrbr41a1.webp). The Waybar theme draws on [okubax/dotfiles](https://github.com/okubax/dotfiles).
 

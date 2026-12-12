@@ -1,12 +1,67 @@
+diff --git a/archinstall/default_profiles/desktop.py b/archinstall/default_profiles/desktop.py
+index 1196d47..0df53ca 100644
+--- a/archinstall/default_profiles/desktop.py
++++ b/archinstall/default_profiles/desktop.py
+@@ -1,5 +1,6 @@
+ from typing import TYPE_CHECKING, Self, override
+ 
++from archinstall.arche import SWAYX
+ from archinstall.default_profiles.desktops.utils import provision_seat_access
+ from archinstall.default_profiles.profile import CustomSetting, DisplayServerType, GreeterType, Profile, ProfileType, SelectResult
+ from archinstall.lib.log import info
+@@ -61,11 +62,11 @@ class DesktopProfile(Profile):
+ 				value=p,
+ 				preview_action=lambda x: x.value.preview_text() if x.value else None,
+ 			)
+-			for p in profile_handler.get_desktop_profiles()
++			for p in sorted(profile_handler.get_desktop_profiles(), key=lambda p: (p.name != SWAYX, p.name.lower()))
+ 		]
+ 
+-		group = MenuItemGroup(items, sort_items=True, sort_case_sensitive=False)
+-		group.set_selected_by_value(self.current_selection)
++		group = MenuItemGroup(items, sort_items=False)
++		group.set_selected_by_value(self.current_selection or [profile_handler.get_profile_by_name(SWAYX)])
+ 
+ 		result = await Selection[Self](
+ 			group,
+diff --git a/archinstall/default_profiles/desktops/swayx.py b/archinstall/default_profiles/desktops/swayx.py
+new file mode 100644
+index 0000000..a1d6c6f
+--- /dev/null
++++ b/archinstall/default_profiles/desktops/swayx.py
+@@ -0,0 +1,23 @@
++from typing import override
++
++from archinstall.arche import SWAYX, SWAYX_PACKAGES
++from archinstall.default_profiles.profile import DisplayServerType, Profile, ProfileType
++
++
++class SwayXProfile(Profile):
++	def __init__(self) -> None:
++		super().__init__(
++			SWAYX,
++			ProfileType.WindowMgr,
++			support_gfx_driver=True,
++			display_server=DisplayServerType.Wayland,
++		)
++
++	@property
++	@override
++	def packages(self) -> list[str]:
++		return SWAYX_PACKAGES
++
++	@override
++	def preview_text(self) -> str:
++		return 'SwayFX with the Arche keys and bar. Login: tuigreet.\n' + self.packages_text()
 diff --git a/archinstall/lib/args.py b/archinstall/lib/args.py
-index 9b4b75d..383b3c2 100644
+index 9b4b75d..5c7a872 100644
 --- a/archinstall/lib/args.py
 +++ b/archinstall/lib/args.py
 @@ -16,6 +16,7 @@ from urllib.request import Request, urlopen
  from pydantic import TypeAdapter
  from pydantic.dataclasses import dataclass as p_dataclass
  
-+from archinstall.arche import DEFAULT_DESKTOP, DEFAULT_SHELL, DEFAULT_TOOLS, normalize_tools, parse_shell, split_desktop, validate_tools
++from archinstall.arche import DEFAULT_SHELL, DEFAULT_TOOLS, normalize_tools, parse_shell, resolve_profile, split_desktop, validate_tools
  from archinstall.lib.crypt import decrypt, encrypt
  from archinstall.lib.log import debug, error, logger, warn
  from archinstall.lib.menu.util import get_password
@@ -20,17 +75,16 @@ index 9b4b75d..383b3c2 100644
  from archinstall.lib.models.packages import Repository
  from archinstall.lib.models.pacman import PacmanConfiguration
  from archinstall.lib.models.profile import ProfileConfiguration
-@@ -92,6 +92,9 @@ class ArchConfigType(StrEnum):
+@@ -92,6 +92,8 @@ class ArchConfigType(StrEnum):
  	NTP = auto()
  	TIMEZONE = auto()
  	SERVICES = auto()
-+	ARCHE_DESKTOP = auto()
 +	ARCHE_SHELL = auto()
 +	ARCHE_TOOLS = auto()
  	PACKAGES = auto()
  	PACMAN_CONFIG = auto()
  	CUSTOM_COMMANDS = auto()
-@@ -111,13 +114,16 @@ class ArchConfig:
+@@ -111,13 +113,15 @@ class ArchConfig:
  	disk_config: DiskLayoutConfiguration | None = None
  	profile_config: ProfileConfiguration | None = None
  	mirror_config: MirrorConfiguration | None = None
@@ -43,34 +97,49 @@ index 9b4b75d..383b3c2 100644
 -	hostname: str = 'archlinux'
 -	kernels: list[str] = field(default_factory=lambda: [DEFAULT_KERNEL.value])
 +	hostname: str = 'archelinux'
-+	arche_desktop: str = DEFAULT_DESKTOP
 +	arche_shell: str = DEFAULT_SHELL
 +	arche_tools: list[str] = field(default_factory=lambda: DEFAULT_TOOLS.copy())
 +	kernels: list[str] = field(default_factory=lambda: ['linux-zen', 'linux-lts'])
  	firmware_optdeps: list[str] = field(default_factory=list)
  	ntp: bool = True
  	packages: list[str] = field(default_factory=list)
-@@ -169,6 +175,9 @@ class ArchConfig:
+@@ -158,6 +162,8 @@ class ArchConfig:
+ 				raise ValueError(f'Config value for {config_type} must implement json() method')
+ 			base_config[config_type] = value.json()
+ 
++		# Saved without a profile means a console system, not the default desktop.
++		base_config.setdefault(ArchConfigType.PROFILE_CONFIG, None)
+ 		return base_config
+ 
+ 	def plain_cfg(self) -> dict[ArchConfigType, str | list[str] | bool]:
+@@ -169,6 +175,8 @@ class ArchConfig:
  			ArchConfigType.TIMEZONE: self.timezone,
  			ArchConfigType.SERVICES: self.services,
  			ArchConfigType.PACKAGES: self.packages,
-+			ArchConfigType.ARCHE_DESKTOP: self.arche_desktop,
 +			ArchConfigType.ARCHE_SHELL: self.arche_shell,
 +			ArchConfigType.ARCHE_TOOLS: self.arche_tools,
  			ArchConfigType.CUSTOM_COMMANDS: self.custom_commands,
  		}
  
-@@ -209,6 +218,10 @@ class ArchConfig:
+@@ -209,6 +217,10 @@ class ArchConfig:
  	@classmethod
  	def from_config(cls, args_config: dict[str, Any], args: Arguments) -> Self:
  		arch_config = cls()
 +		arch_config.arche_shell = parse_shell(args_config)
 +		tools = normalize_tools(args_config.get('arche_tools', arch_config.arche_tools))
-+		arch_config.arche_desktop, arch_config.arche_tools = split_desktop(args_config, tools)
++		arch_config.arche_tools, legacy_desktop = split_desktop(tools)
 +		validate_tools(arch_config.arche_tools)
  
  		arch_config.locale_config = LocaleConfiguration.parse_arg(args_config)
  
+@@ -240,6 +252,7 @@ class ArchConfig:
+ 
+ 		if profile_config := args_config.get('profile_config', None):
+ 			arch_config.profile_config = ProfileConfiguration.parse_arg(profile_config)
++		arch_config.profile_config = resolve_profile(args_config, arch_config.profile_config, legacy_desktop, arch_config.arche_tools)
+ 
+ 		if mirror_config := args_config.get('mirror_config', None):
+ 			backwards_compatible_repo = []
 @@ -252,7 +265,10 @@ class ArchConfig:
  			)
  
@@ -187,13 +256,13 @@ index d4d7c4b..3ccca71 100644
  		group = MenuItemGroup(items, sort_items=False)
  
 diff --git a/archinstall/lib/global_menu.py b/archinstall/lib/global_menu.py
-index e8e3cc8..4b7ad41 100644
+index e8e3cc8..3636b1a 100644
 --- a/archinstall/lib/global_menu.py
 +++ b/archinstall/lib/global_menu.py
 @@ -1,5 +1,6 @@
  from typing import override
  
-+from archinstall.arche import preview_desktop, root_layout_error, select_desktop, select_shell, select_tools
++from archinstall.arche import profile_error, root_layout_error, select_shell, select_tools
  from archinstall.default_profiles.profile import GreeterType
  from archinstall.lib.applications.application_menu import ApplicationMenu
  from archinstall.lib.args import ArchConfig
@@ -215,26 +284,18 @@ index e8e3cc8..4b7ad41 100644
  				action=select_hostname,
  				preview_action=self._prev_hostname,
  				key='hostname',
-@@ -131,10 +132,15 @@ class GlobalMenu(AbstractMenu[None]):
- 				key='auth_config',
+@@ -136,6 +137,11 @@ class GlobalMenu(AbstractMenu[None]):
+ 				preview_action=self._prev_profile,
+ 				key='profile_config',
  			),
- 			MenuItem(
--				text=tr('Profile'),
--				action=self._select_profile,
--				preview_action=self._prev_profile,
--				key='profile_config',
-+				text='Desktop',
-+				action=select_desktop,
-+				preview_action=preview_desktop,
-+				key='arche_desktop',
-+			),
 +			MenuItem(
 +				text='Shell',
 +				action=select_shell,
 +				key='arche_shell',
- 			),
++			),
  			MenuItem(
  				text=tr('Applications'),
+ 				action=self._select_applications,
 @@ -146,7 +152,7 @@ class GlobalMenu(AbstractMenu[None]):
  			MenuItem(
  				text=tr('Network configuration'),
@@ -257,33 +318,17 @@ index e8e3cc8..4b7ad41 100644
  			MenuItem(
  				text=tr('Additional packages'),
  				action=self._select_additional_packages,
-@@ -216,24 +228,14 @@ class GlobalMenu(AbstractMenu[None]):
+@@ -216,6 +228,10 @@ class GlobalMenu(AbstractMenu[None]):
  			return item.has_value()
  
  		missing = set()
 +		if disk_error := root_layout_error(self._item_group.find_by_key('disk_config').value):
 +			missing.add(disk_error)
++		if desktop_error := profile_error(self._item_group.find_by_key('profile_config').value):
++			missing.add(desktop_error)
  
  		if (auth_config is None or auth_config.root_enc_password is None) and not (auth_config and auth_config.has_superuser()):
  			missing.add(
- 				tr('Either root-password or at least 1 user with sudo privileges must be specified'),
- 			)
- 
--		# These greeters only show users with UID >= 1000 and have no manual login by default
--		if not (auth_config and auth_config.has_regular_user()):
--			profile_item: MenuItem = self._item_group.find_by_key('profile_config')
--			profile_config: ProfileConfiguration | None = profile_item.value
--
--			if profile_config and profile_config.profile and profile_config.profile.is_desktop_profile():
--				problematic_greeters = {GreeterType.Sddm}
--				if any(p.default_greeter_type in problematic_greeters for p in profile_config.profile.current_selection):
--					missing.add(
--						tr('The selected desktop profile requires a regular user to log in via the greeter'),
--					)
--
- 		for item in self._item_group.items:
- 			if item.mandatory:
- 				assert item.key is not None
 diff --git a/archinstall/lib/installer.py b/archinstall/lib/installer.py
 index f6b0b2b..958e943 100644
 --- a/archinstall/lib/installer.py
@@ -460,6 +505,35 @@ index f12cc81..c214016 100644
  				case NicType.IWD:
  					return NetworkConfiguration(NicType.IWD)
  				case NicType.MANUAL:
+diff --git a/archinstall/lib/profile/profile_menu.py b/archinstall/lib/profile/profile_menu.py
+index 2a96f9b..a9798c2 100644
+--- a/archinstall/lib/profile/profile_menu.py
++++ b/archinstall/lib/profile/profile_menu.py
+@@ -1,5 +1,6 @@
+ from typing import override
+ 
++from archinstall.arche import arche_login
+ from archinstall.default_profiles.profile import GreeterType, Profile
+ from archinstall.lib.general.system_menu import select_driver
+ from archinstall.lib.hardware import GfxDriver
+@@ -52,7 +53,7 @@ class ProfileMenu(AbstractSubMenu[ProfileConfiguration]):
+ 				text=tr('Greeter'),
+ 				action=lambda x: select_greeter(preset=x),
+ 				value=self._profile_config.greeter if self._profile_config.profile and self._profile_config.profile.is_greeter_supported() else None,
+-				enabled=self._profile_config.profile.is_graphic_driver_supported() if self._profile_config.profile else False,
++				enabled=self._profile_config.profile.is_graphic_driver_supported() and not arche_login(self._profile_config.profile) if self._profile_config.profile else False,
+ 				preview_action=self._prev_greeter,
+ 				dependencies=['profile'],
+ 				key='greeter',
+@@ -74,7 +75,7 @@ class ProfileMenu(AbstractSubMenu[ProfileConfiguration]):
+ 				self._item_group.find_by_key('gfx_driver').enabled = True
+ 				self._item_group.find_by_key('gfx_driver').value = GfxDriver.AllOpenSource
+ 
+-			if not profile.is_greeter_supported():
++			if not profile.is_greeter_supported() or arche_login(profile):
+ 				self._item_group.find_by_key('greeter').enabled = False
+ 				self._item_group.find_by_key('greeter').value = None
+ 			else:
 diff --git a/archinstall/main.py b/archinstall/main.py
 index 36885db..2a2965b 100644
 --- a/archinstall/main.py
@@ -474,14 +548,14 @@ index 36885db..2a2965b 100644
  		Hint: To upload the log and get a shareable URL, run
  		archinstall share-log
 diff --git a/archinstall/scripts/guided.py b/archinstall/scripts/guided.py
-index 8bceabe..a75fac5 100644
+index 8bceabe..58caf22 100644
 --- a/archinstall/scripts/guided.py
 +++ b/archinstall/scripts/guided.py
 @@ -2,6 +2,7 @@ import os
  import sys
  import time
  
-+from archinstall.arche import prepare_channel, prepare_target, root_layout_error, setup_network
++from archinstall.arche import prepare_channel, prepare_target, profile_error, root_layout_error, setup_network
  from archinstall.lib.applications.application_handler import ApplicationHandler
  from archinstall.lib.args import ArchConfig, ArchConfigHandler
  from archinstall.lib.authentication.authentication_handler import AuthenticationHandler
@@ -538,17 +612,19 @@ index 8bceabe..a75fac5 100644
  
  		users = None
  		if config.auth_config:
-@@ -213,6 +202,9 @@ def main(arch_config_handler: ArchConfigHandler | None = None) -> None:
+@@ -213,6 +202,11 @@ def main(arch_config_handler: ArchConfigHandler | None = None) -> None:
  	if not arch_config_handler.args.silent:
  		show_menu(arch_config_handler, mirror_list_handler)
  
 +	if disk_error := root_layout_error(arch_config_handler.config.disk_config):
 +		raise ValueError(disk_error)
++	if desktop_error := profile_error(arch_config_handler.config.profile_config):
++		raise ValueError(desktop_error)
 +
  	arch_config_handler.config.write_debug()
  	arch_config_handler.config.save()
  
-@@ -239,6 +231,8 @@ def main(arch_config_handler: ArchConfigHandler | None = None) -> None:
+@@ -239,6 +233,8 @@ def main(arch_config_handler: ArchConfigHandler | None = None) -> None:
  		if aborted:
  			return main(arch_config_handler)
  

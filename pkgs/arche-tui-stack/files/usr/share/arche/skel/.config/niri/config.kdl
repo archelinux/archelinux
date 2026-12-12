@@ -1,5 +1,0 @@
-// Your Niri configuration. The archelinux defaults load first; anything below
-// overrides them, including binds for the same keys.
-// Defaults: /usr/share/arche/niri/config.kdl
-// Restore this file: arche-defaults reset niri
-include "/usr/share/arche/niri/config.kdl"

@@ -1,11 +1,11 @@
 #!/bin/sh
-# Show, compare or restore the archelinux default configuration files.
+# Show, compare or restore the SwayX default configuration files.
 # The defaults are suggestions: your files in ~/.config always win.
 set -eu
 
 skel=${ARCHE_SKEL:-/usr/share/arche/skel}/.config
 config=${XDG_CONFIG_HOME:-$HOME/.config}
-apps='sway niri hypr waybar foot fuzzel mako'
+apps='sway waybar foot fuzzel mako'
 
 usage() {
     cat <<EOF
@@ -29,9 +29,6 @@ known() {
 defaults_path() {
     case $1 in
         sway) echo /usr/share/arche/sway/config ;;
-        niri) echo /usr/share/arche/niri/config.kdl ;;
-        hypr) echo /usr/share/arche/hypr/hyprland.lua ;;
-        waybar) echo "$skel/waybar /usr/share/arche/waybar" ;;
         *) echo "$skel/$1" ;;
     esac
 }

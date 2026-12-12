@@ -2,7 +2,7 @@
 pkgbase=arche-boot
 pkgname=(arche-boot-theme arche-greeter)
 pkgver=1.0.0
-pkgrel=2
+pkgrel=3
 pkgdesc='archelinux boot menu, boot splash and login screen'
 arch=('any')
 url='https://github.com/archelinux/archelinux'
@@ -11,7 +11,7 @@ makedepends=('grub' 'librsvg' 'python' 'ttf-jetbrains-mono' 'plymouth' 'greetd' 
 source=('arche-logo.svg' 'syslinux-splash.svg' 'make-assets.py' 'grub-theme.txt'
         'install-grub-theme' 'arche-grub-theme.hook' 'arche.plymouth' 'arche.script'
         'greetd-arche.toml' 'greetd-arche.conf' 'arche-session' 'arche.desktop'
-        'arche-grub-name' 'arche-grub-name.hook')
+        'arche-grub-name' 'arche-grub-name.hook' 'tuigreet-arche.toml')
 sha256sums=('c068d88bea628c5b87518794089388ea045ceee9b4d6f256fb5b69f9ebb250a2'
             'a65cd4e8a9c189438d064d41a038d113f9a7087ac13976a178604e4c22dcbcd2'
             '59375ebb5aff80bf6ffa34491b3b2f38870c7e6959e889b16084ac5affc22277'
@@ -20,12 +20,13 @@ sha256sums=('c068d88bea628c5b87518794089388ea045ceee9b4d6f256fb5b69f9ebb250a2'
             '364d7ef708deaadd3d5c356fefa908ce3b9e3659c245a49b2bf29b59690afc9a'
             'ae4ef45d4453e6522a330106aa67b6be83397fe06950bcf3ace8e5dd48eef994'
             '171ca247478d932bb6019726e02e8565bc2eff8a7f2a3d82151d58cd94cbcc34'
-            'ac724ecb49b63eb43400e895c0ee3cffc259e10a1b9dbd1fee1bc94d7f7c8734'
+            'e1dd610aa01be3b196905b6476fb50420edaddcb9426d95c44a8b9326a824901'
             'a7f0d14c908f7e0b68ea765499e6ed969088b0a632a3282a896ed62b2ba120dd'
             '07c33c3e4507d28809f1a2f5d951249bf55c1e366fcc87b61600f545c268fb9f'
             'c285796f591e8162da2d0ceafc150315e8ed992ce2e612e19be99d04e3deec92'
             '47711504929ebcab4442eb9a35e84ed235111ae1dc0e5f2e51a6473096e0424c'
-            '98676b44ed75bf6fd6d0ff6e3cec6b93de53345b087183c7d829f9875a709a7d')
+            '98676b44ed75bf6fd6d0ff6e3cec6b93de53345b087183c7d829f9875a709a7d'
+            'ff7c6e7adce0c4bc5987888d71e34f48e4727d9fa2c383145ded0206db95399f')
 
 build() {
   local fonts=/usr/share/fonts/TTF size
@@ -63,9 +64,10 @@ package_arche-boot-theme() {
 
 package_arche-greeter() {
   pkgdesc='archelinux login screen (greetd with tuigreet) and session launcher'
-  depends=('greetd' 'greetd-tuigreet')
-  backup=('etc/greetd/arche.toml')
+  depends=('greetd' 'greetd-tuigreet>=0.11.2')
+  backup=('etc/greetd/arche.toml' 'etc/greetd/tuigreet.toml')
   install -Dm644 greetd-arche.toml "$pkgdir/etc/greetd/arche.toml"
+  install -Dm644 tuigreet-arche.toml "$pkgdir/etc/greetd/tuigreet.toml"
   install -Dm644 greetd-arche.conf "$pkgdir/usr/lib/systemd/system/greetd.service.d/arche.conf"
   install -Dm755 arche-session "$pkgdir/usr/bin/arche-session"
   install -Dm644 arche.desktop "$pkgdir/usr/share/wayland-sessions/arche.desktop"

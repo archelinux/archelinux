@@ -1,8 +1,7 @@
-# archelinux login screen. Edit freely; pacman keeps your copy on upgrades.
-# tuigreet --help lists every option. F2 shows sessions, F12 power options.
+# archelinux login screen. The look lives in /etc/greetd/tuigreet.toml.
 [terminal]
 vt = 1
 
 [default_session]
 user = "greeter"
-command = "tuigreet --time --time-format '%A %d %B  %H:%M' --greeting archelinux --remember --remember-user-session --asterisks --width 60 --window-padding 2 --container-padding 2 --prompt-padding 1 --kb-sessions 2 --kb-power 12 --sessions /usr/share/wayland-sessions --xsessions /usr/share/xsessions --cmd arche-session --theme 'border=darkgray;text=gray;prompt=white;time=darkgray;action=darkgray;button=white;container=black;input=white;greet=white;title=white'"
+command = "tuigreet --config /etc/greetd/tuigreet.toml"

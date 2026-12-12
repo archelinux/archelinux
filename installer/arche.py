@@ -554,7 +554,9 @@ def prepare_target(installation, config):
     installation.enable_service('paccache.timer')
     if 'arche-greeter' in packages:
         installation.enable_service('greetd.service')
-    if 'bluez' in packages:
+    # Bluetooth advertises the device to anyone nearby; with a tunnel it stays
+    # off until the user turns it on.
+    if 'bluez' in packages and not TUNNEL['link']:
         installation.enable_service('bluetooth.service')
     if TUNNEL['link']:
         configure_tunnel(target)
@@ -567,7 +569,8 @@ def configure_tunnel(target):
     result = subprocess.run(['arch-chroot', str(target), 'arche-tunnel', 'set', '--offline', '-'],
                             input=TUNNEL['link'], capture_output=True, text=True, check=False)
     if result.returncode:
-        raise RuntimeError('arche-tunnel could not configure the tunnel on the new system: ' + result.stderr.strip())
+        # Not its error output: that can name the server, and this message ends up in install.log.
+        raise RuntimeError('arche-tunnel could not configure the tunnel on the new system.')
 
 
 def setup_network(installation, config):

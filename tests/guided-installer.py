@@ -556,12 +556,23 @@ with patch('archinstall.arche.subprocess.run', return_value=subprocess.Completed
     arche.configure_tunnel(Path('/mnt'))
     run.assert_called_once_with(['arch-chroot', '/mnt', 'arche-tunnel', 'set', '--offline', '-'],
                                 input=link, capture_output=True, text=True, check=False)
-with patch('archinstall.arche.subprocess.run', return_value=subprocess.CompletedProcess([], 1, '', 'failed')):
+with patch('archinstall.arche.subprocess.run', return_value=subprocess.CompletedProcess(
+        [], 1, '', 'arche-tunnel: 192.0.2.10:443 does not answer')):
     try:
         arche.configure_tunnel(Path('/mnt'))
         raise AssertionError('a failed tunnel setup must stop the installation')
-    except RuntimeError:
-        pass
+    except RuntimeError as error:
+        # The message reaches install.log: it must not name the server.
+        assert '192.0.2.10' not in str(error), error
+# With a tunnel, Bluetooth is installed but not enabled.
+with TemporaryDirectory() as target, patch('archinstall.arche.shutil.copytree'), \
+        patch('archinstall.arche.shutil.copyfile'), patch('archinstall.arche.configure_tunnel') as configure:
+    installation = Mock(target=Path(target), _kernel_params=[])
+    tunneled = ArchConfig.from_config({'arche_tools': ['sway']}, Arguments())
+    assert 'bluez' in package_plan(tunneled)
+    prepare_target(installation, tunneled)
+    configure.assert_called_once_with(Path(target))
+    assert call('bluetooth.service') not in installation.enable_service.call_args_list
 # The tunnel does not connect: the link is kept (the kill switch is already on) and the user is told.
 inputs[:] = [Result(ResultType.Selection, _data=link)]
 notices.clear()

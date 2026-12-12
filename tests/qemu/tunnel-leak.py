@@ -401,7 +401,7 @@ PREPARE_SET = rf'''
 ip link set $nic down
 ip link set $nic address {FACTORY_MAC}
 ip link set $nic up
-for attempt in $(seq 60); do ip -4 addr show dev $nic | grep -q inet && break; sleep 1; done
+for attempt in $(seq 60); do curl -fsS --max-time 10 -o /dev/null https://archlinux.org/ && break; sleep 2; done
 systemctl is-active systemd-networkd.service systemd-resolved.service
 curl -fsS --max-time 10 -o /dev/null https://archlinux.org/
 '''

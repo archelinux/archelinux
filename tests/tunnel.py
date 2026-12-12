@@ -272,8 +272,13 @@ assert iwd['General'] == {'EnableNetworkConfiguration': ['false'], 'AddressRando
 assert iwd['Network'] == {'EnableIPv6': ['false'], 'NameResolvingService': ['none']}
 assert ini('iwd.service.conf')['Service'] == {'ConfigurationDirectory': [''],
                                               'Environment': ['CONFIGURATION_DIRECTORY=/usr/lib/arche-tunnel/iwd']}
-assert (PACKAGE / 'sysctl.conf').read_text().count('disable_ipv6 = 1') == 2
-assert 'net.ipv6.conf.lo.disable_ipv6 = 0' in (PACKAGE / 'sysctl.conf').read_text()
+sysctl = dict(line.split(' = ') for line in (PACKAGE / 'sysctl.conf').read_text().splitlines()
+              if line and not line.startswith('#'))
+assert sysctl == {
+    'net.ipv6.conf.all.disable_ipv6': '1', 'net.ipv6.conf.default.disable_ipv6': '1', 'net.ipv6.conf.lo.disable_ipv6': '0',
+    # No ARP answers for the tunnel or bridge addresses, or to strangers off the subnet.
+    'net.ipv4.conf.all.arp_ignore': '2', 'net.ipv4.conf.default.arp_ignore': '2',
+    'net.ipv4.conf.all.arp_announce': '2', 'net.ipv4.conf.default.arp_announce': '2'}, sysctl
 
 # Every file "set" links to is installed by the package.
 installed = {

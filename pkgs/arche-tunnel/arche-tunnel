@@ -482,6 +482,8 @@ def command_off(args):
     run('nft', 'delete', 'table', 'bridge', TABLE, check=False, quiet=True)
     for key in ('all', 'default'):
         Path(f'/proc/sys/net/ipv6/conf/{key}/disable_ipv6').write_text('0\n')
+        for name in ('arp_ignore', 'arp_announce'):
+            Path(f'/proc/sys/net/ipv4/conf/{key}/{name}').write_text('0\n')
     for unit in NETWORK_SERVICES:
         if was_running[unit]:
             run('systemctl', 'start', unit, check=False)

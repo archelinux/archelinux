@@ -20,6 +20,9 @@ if local_repo := os.environ.get('ARCHE_TEST_LOCAL_REPO'):
     shutil.copytree(local_repo, share / 'localrepo')
     for kind in ("db", "files"):  # The guest names this repository arche-local.
         (share / "localrepo" / f"arche-local.{kind}").symlink_to(f"arche.{kind}.tar.zst")
+if mirrorlist := os.environ.get('ARCHE_TEST_MIRRORLIST'):
+    # Test-only: pin mirrors when the default ones stall from the test host.
+    shutil.copyfile(mirrorlist, share / 'mirrorlist')
 desktop = os.environ.get('ARCHE_TEST_DESKTOP')
 if desktop:
     # Test another desktop choice from the installer's Desktop menu (niri, hyprland, sway).

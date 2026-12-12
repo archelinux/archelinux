@@ -10,6 +10,9 @@ set -x
 [[ $(cat /etc/hostname) == archelinux ]]
 test -d /sys/firmware/efi
 export PYTHONPATH=/usr/share/arche/installer
+if [[ -r $share/mirrorlist ]]; then
+  cp "$share/mirrorlist" /etc/pacman.d/mirrorlist
+fi
 if [[ -d $share/localrepo ]]; then
   # Test-only: unpublished packages from this checkout take priority over the channel.
   sed -i '0,/^\[core\]/s//[arche-local]\nSigLevel = Optional TrustAll\nServer = file:\/\/\/run\/arche-test\/localrepo\n\n[core]/' /etc/pacman.conf

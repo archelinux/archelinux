@@ -244,7 +244,7 @@ async def select_tools(preset):
 # The share link holds the server's secrets. It lives only in this process: never
 # in ArchConfig, the saved configuration, the debug log or a command line.
 TUNNEL = {'link': None, 'summary': None, 'connected': False}
-TUNNEL_HEADER = """Tunnel: everything goes through your own Xray server, from the first boot on.
+TUNNEL_HEADER = """Everything goes through your own Xray server, from the first boot on.
 Optional. Leave the field empty for a normal connection.
 
 Takes a vless:// link with REALITY and an IPv4 address. Until you enter one,
@@ -300,7 +300,7 @@ def preview_tunnel(item):
     if not TUNNEL['link']:
         return 'value\noff'
     state = 'on' if TUNNEL['connected'] else 'no connection, everything is blocked'
-    return '\n\n'.join([f'value\n{state}\n{TUNNEL["summary"]}', 'files\n' + '\n'.join(TUNNEL_FILES),
+    return '\n\n'.join([f'value\n{state}\n{TUNNEL["summary"].split()[0]}', 'files\n' + '\n'.join(TUNNEL_FILES),
                         'packages\narche-tunnel\nxray', 'services\narche-kill-switch\narche-tunnel'])
 
 

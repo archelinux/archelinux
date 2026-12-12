@@ -558,7 +558,7 @@ assert all(link not in ' '.join(command) for command, _ in commands)
 assert arche.TUNNEL == {'link': link, 'summary': summary, 'connected': True}
 assert 'arche-tunnel' in package_plan(config)
 assert link not in str(config.safe_config()) and 'pbk' not in config.user_config_to_json()
-assert arche.tunnel_summary(config) == f'Tunnel: {summary}' and arche.preview_tunnel(tunnel_item).startswith(f'value\non\n{summary}\n\nfiles\n')
+assert arche.tunnel_summary(config) == f'Tunnel: {summary}' and arche.preview_tunnel(tunnel_item).startswith('value\non\n192.0.2.10:443\n\nfiles\n')
 manual = ArchConfig.from_config({'network_config': {'type': 'manual', 'nics': [{'iface': 'eth0', 'dhcp': True}]}}, Arguments())
 assert 'use DHCP' in arche.tunnel_summary(manual)
 with patch('archinstall.arche.subprocess.run', return_value=subprocess.CompletedProcess([], 0, '', '')) as run:

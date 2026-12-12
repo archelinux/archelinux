@@ -460,7 +460,7 @@ index aa64aa5..68fc6f5 100644
  	result = await Selection[GfxDriver](
  		group,
 diff --git a/archinstall/lib/global_menu.py b/archinstall/lib/global_menu.py
-index e8e3cc8..a059ce4 100644
+index e8e3cc8..73a3c6f 100644
 --- a/archinstall/lib/global_menu.py
 +++ b/archinstall/lib/global_menu.py
 @@ -1,5 +1,7 @@
@@ -468,7 +468,7 @@ index e8e3cc8..a059ce4 100644
 +from collections.abc import Callable
 +from typing import Any, override
  
-+from archinstall.arche import SHELLS, profile_error, root_layout_error, select_shell, select_tools
++from archinstall.arche import SHELLS, root_layout_error, select_shell, select_tools
  from archinstall.default_profiles.profile import GreeterType
  from archinstall.lib.applications.application_menu import ApplicationMenu
  from archinstall.lib.args import ArchConfig
@@ -699,14 +699,12 @@ index e8e3cc8..a059ce4 100644
  				action=select_ntp,
  				value=True,
  				preview_action=self._prev_ntp,
-@@ -216,10 +350,14 @@ class GlobalMenu(AbstractMenu[None]):
+@@ -216,10 +350,12 @@ class GlobalMenu(AbstractMenu[None]):
  			return item.has_value()
  
  		missing = set()
 +		if disk_error := root_layout_error(self._item_group.find_by_key('disk_config').value):
 +			missing.add(disk_error)
-+		if desktop_error := profile_error(self._item_group.find_by_key('profile_config').value):
-+			missing.add(desktop_error)
  
  		if (auth_config is None or auth_config.root_enc_password is None) and not (auth_config and auth_config.has_superuser()):
  			missing.add(
@@ -715,7 +713,7 @@ index e8e3cc8..a059ce4 100644
  			)
  
  		# These greeters only show users with UID >= 1000 and have no manual login by default
-@@ -231,7 +369,7 @@ class GlobalMenu(AbstractMenu[None]):
+@@ -231,7 +367,7 @@ class GlobalMenu(AbstractMenu[None]):
  				problematic_greeters = {GreeterType.Sddm}
  				if any(p.default_greeter_type in problematic_greeters for p in profile_config.profile.current_selection):
  					missing.add(
@@ -724,7 +722,7 @@ index e8e3cc8..a059ce4 100644
  					)
  
  		for item in self._item_group.items:
-@@ -279,7 +417,7 @@ class GlobalMenu(AbstractMenu[None]):
+@@ -279,7 +415,7 @@ class GlobalMenu(AbstractMenu[None]):
  		The options for the global menu are generated with a static text;
  		each entry of the menu needs to be updated with the new translation
  		"""
@@ -733,7 +731,7 @@ index e8e3cc8..a059ce4 100644
  
  		for o in new_options:
  			if o.key is not None:
-@@ -505,7 +643,7 @@ class GlobalMenu(AbstractMenu[None]):
+@@ -505,7 +641,7 @@ class GlobalMenu(AbstractMenu[None]):
  		warnings: list[str] = []
  
  		if not isinstance(self._arch_config.network_config, NetworkConfiguration):
@@ -742,7 +740,7 @@ index e8e3cc8..a059ce4 100644
  
  		return warnings
  
-@@ -517,23 +655,23 @@ class GlobalMenu(AbstractMenu[None]):
+@@ -517,23 +653,23 @@ class GlobalMenu(AbstractMenu[None]):
  
  		errors = ''
  		if missing := self._missing_configs():
@@ -1129,6 +1127,50 @@ index 2a96f9b..5d8888e 100644
  
  	items = [MenuItem(p.name, value=p) for p in top_level_profiles]
  	group = MenuItemGroup(items, sort_items=True)
+diff --git a/archinstall/lib/profile/profiles_handler.py b/archinstall/lib/profile/profiles_handler.py
+index eb54671..c43b0de 100644
+--- a/archinstall/lib/profile/profiles_handler.py
++++ b/archinstall/lib/profile/profiles_handler.py
+@@ -7,6 +7,7 @@ from tempfile import NamedTemporaryFile
+ from types import ModuleType
+ from typing import TYPE_CHECKING, NotRequired, TypedDict
+ 
++from archinstall.arche import SWAYX
+ from archinstall.default_profiles.profile import CustomSetting, GreeterType, Profile
+ from archinstall.lib.hardware import GfxDriver, GfxPackage
+ from archinstall.lib.log import debug, error, info
+@@ -89,6 +90,11 @@ class ProfileHandler:
+ 				# 'Kde' is deprecated, remove this block in a future version
+ 				if detail == 'Kde':
+ 					detail = 'KDE Plasma'
++				# archelinux's Sway was called SwayX in earlier configurations.
++				if detail == 'SwayX':
++					detail = SWAYX
++				if detail == SWAYX and any(p.name == SWAYX for p in valid_sub_profiles):
++					continue
+ 
+ 				if sub_profile := self.get_profile_by_name(detail):
+ 					valid_sub_profiles.append(sub_profile)
+@@ -98,7 +104,8 @@ class ProfileHandler:
+ 			if invalid_sub_profiles:
+ 				info('No profile definition found: {}'.format(', '.join(invalid_sub_profiles)))
+ 
+-		custom_settings = profile_config.get('custom_settings', {})
++		# archelinux's Sway has no custom settings; stock Sway's seat access must not carry over.
++		custom_settings = {name: settings for name, settings in profile_config.get('custom_settings', {}).items() if name not in (SWAYX, 'SwayX')}
+ 		profile.current_selection = valid_sub_profiles
+ 
+ 		for sub_profile in valid_sub_profiles:
+@@ -348,6 +355,9 @@ class ProfileHandler:
+ 			# ignore the abstract base classes
+ 			if file.name == 'profile.py':
+ 				continue
++			# archelinux's Sway (desktops/swayx.py) replaces the stock Sway profile of the same name.
++			if file == profiles_path / 'desktops' / 'sway.py':
++				continue
+ 			profiles += self._process_profile_file(file)
+ 
+ 		self._verify_unique_profile_names(profiles)
 diff --git a/archinstall/main.py b/archinstall/main.py
 index 36885db..c2d1ccc 100644
 --- a/archinstall/main.py
@@ -1172,14 +1214,14 @@ index 36885db..c2d1ccc 100644
  	)
  	warn(text)
 diff --git a/archinstall/scripts/guided.py b/archinstall/scripts/guided.py
-index 8bceabe..8e0b14c 100644
+index 8bceabe..a67bbb7 100644
 --- a/archinstall/scripts/guided.py
 +++ b/archinstall/scripts/guided.py
 @@ -2,6 +2,7 @@ import os
  import sys
  import time
  
-+from archinstall.arche import finish_message, install_banner, install_result, prepare_channel, prepare_target, profile_error, root_layout_error, setup_network, stage, stage_text
++from archinstall.arche import finish_message, install_banner, install_result, prepare_channel, prepare_target, root_layout_error, setup_network, stage, stage_text
  from archinstall.lib.applications.application_handler import ApplicationHandler
  from archinstall.lib.args import ArchConfig, ArchConfigHandler
  from archinstall.lib.authentication.authentication_handler import AuthenticationHandler
@@ -1321,19 +1363,17 @@ index 8bceabe..8e0b14c 100644
  				case PostInstallationAction.REBOOT:
  					_ = os.system('reboot')  # type: ignore[deprecated]
  				case PostInstallationAction.CHROOT:
-@@ -213,6 +218,11 @@ def main(arch_config_handler: ArchConfigHandler | None = None) -> None:
+@@ -213,6 +218,9 @@ def main(arch_config_handler: ArchConfigHandler | None = None) -> None:
  	if not arch_config_handler.args.silent:
  		show_menu(arch_config_handler, mirror_list_handler)
  
 +	if disk_error := root_layout_error(arch_config_handler.config.disk_config):
 +		raise ValueError(disk_error)
-+	if desktop_error := profile_error(arch_config_handler.config.profile_config):
-+		raise ValueError(desktop_error)
 +
  	arch_config_handler.config.write_debug()
  	arch_config_handler.config.save()
  
-@@ -239,10 +249,19 @@ def main(arch_config_handler: ArchConfigHandler | None = None) -> None:
+@@ -239,10 +247,19 @@ def main(arch_config_handler: ArchConfigHandler | None = None) -> None:
  		if aborted:
  			return main(arch_config_handler)
  

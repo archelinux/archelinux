@@ -18,11 +18,12 @@ BROWSER_DEFAULTS = {
     'google-chrome': ('com.google.Chrome.desktop', '/usr/local/bin/arche-chrome'),
 }
 
-# SwayX is the one Arche-configured desktop, offered as an archinstall desktop
-# profile next to the stock ones. Stock profiles install exactly as upstream.
-SWAYX = 'SwayX'
+# Sway is the one desktop archelinux configures (SwayFX with our keys and bar).
+# It replaces archinstall's stock Sway profile, which is never offered; the
+# other stock desktop profiles install exactly as upstream.
+SWAYX = 'Sway'
 SWAYX_PACKAGES = ['arche-swayfx', 'xdg-desktop-portal-wlr', *DESKTOP_CONTROLS, *'foot fuzzel mako swaybg waybar python iproute2 swayidle swaylock xorg-xwayland xdg-desktop-portal-gtk grim slurp wl-clipboard librsvg brightnessctl wireplumber playerctl pipewire pipewire-pulse pipewire-alsa ttf-jetbrains-mono-nerd ttf-nerd-fonts-symbols-mono noto-fonts noto-fonts-emoji'.split()]
-# Skel entries that configure the SwayX session; other desktops never get them.
+# Skel entries that configure the archelinux Sway session; other desktops never get them.
 SWAYX_SKEL = {'.config/sway', '.config/waybar', '.config/foot', '.config/fuzzel', '.config/mako', '.zprofile', '.bash_profile'}
 # 2.0 configurations listed the desktop among the tools.
 LEGACY_DESKTOP_TOOLS = ('arche-swayfx', 'sway')
@@ -180,7 +181,7 @@ def split_desktop(tools):
 
 
 def swayx_profile_config(gfx_driver=None):
-    """The installer default: the Desktop profile with SwayX selected."""
+    """The installer default: the Desktop profile with archelinux's Sway selected."""
     from archinstall.lib.hardware import GfxDriver
     from archinstall.lib.models.profile import ProfileConfiguration
     from archinstall.lib.profile.profiles_handler import profile_handler
@@ -195,8 +196,8 @@ def resolve_profile(args_config, profile_config, legacy_desktop, tools):
 
     A profile_config entry, even null, applies as in stock archinstall. 2.0
     configurations have none and chose the desktop in arche_tools; those
-    with Sway, SwayFX or the terminal bundle get SwayX, the rest a console
-    system. Without either key the default is SwayX.
+    with Sway, SwayFX or the terminal bundle get archelinux's Sway, the rest
+    a console system. Without either key the default is archelinux's Sway.
     """
     if 'profile_config' in args_config:
         if not legacy_desktop or SWAYX in desktop_names(profile_config):
@@ -205,8 +206,7 @@ def resolve_profile(args_config, profile_config, legacy_desktop, tools):
         if profile and profile.is_desktop_profile():
             from archinstall.lib.profile.profiles_handler import profile_handler
 
-            others = [p for p in profile.current_selection if p.name != 'Sway']
-            profile.current_selection = [profile_handler.get_profile_by_name(SWAYX), *others]
+            profile.current_selection = [profile_handler.get_profile_by_name(SWAYX), *profile.current_selection]
             return profile_config
         return swayx_profile_config(profile_config.gfx_driver if profile_config else None)
     if 'arche_tools' in args_config and not legacy_desktop and 'arche-tui-stack' not in tools:
@@ -224,15 +224,8 @@ def swayx_selected(config):
 
 
 def arche_login(profile):
-    """SwayX on its own always uses the tuigreet login, so the greeter menu stays off."""
+    """Sway on its own always uses the tuigreet login, so the greeter menu stays off."""
     return bool(profile) and profile.current_selection_names() == [SWAYX]
-
-
-def profile_error(profile_config):
-    """Reject selections that cannot be installed together."""
-    if {SWAYX, 'Sway'} <= set(desktop_names(profile_config)):
-        return 'Choose SwayX or Sway, not both.'
-    return None
 
 
 async def select_tools(preset):
@@ -326,7 +319,7 @@ def snapper_snapshots(config):
 
 
 def login_screen(config):
-    """SwayX gets the tuigreet login unless the profile names another greeter."""
+    """Sway gets the tuigreet login unless the profile names another greeter."""
     return swayx_selected(config) and not config.profile_config.greeter
 
 
@@ -462,7 +455,7 @@ def configure_boot(installation, config):
 
 
 def skip_swayx_skel(skel):
-    """A copytree ignore function that leaves out the SwayX session files."""
+    """A copytree ignore function that leaves out the Sway session files."""
     def ignore(directory, names):
         relative = Path(directory).relative_to(skel)
         return {name for name in names if (relative / name).as_posix() in SWAYX_SKEL}

@@ -8,7 +8,7 @@ The recommended system is a keyboard-driven Sway desktop with Zsh, Oh My Zsh, Ne
 
 ## Install
 
-The ISO starts the guided archinstall installer on TTY1. The rolling installer enables the signed stable channel at the end of setup. After your first login, run `sudo pacman -Syu` to update the installed system.
+The ISO starts the guided archelinux installer on TTY1. The rolling installer enables the signed stable channel at the end of setup. After your first login, run `sudo pacman -Syu` to update the installed system.
 
 1. Download and verify the signed ISO as instructed on its release page, then write it to installation media.
 2. Boot the console and connect to the network. Ethernet uses DHCP. For Wi-Fi, open `iwctl`, run `device list`, then run `station wlan0 scan`, `station wlan0 get-networks` and `station wlan0 connect "Your SSID"` with the device name from the list. Type `exit` to return to the console. The default install copies saved Wi-Fi profiles to the new system. Choose another mode under **Network configuration** for fresh DHCP or manual addressing.

@@ -3,6 +3,7 @@ from configparser import ConfigParser
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 
 from archinstall.lib.menu.helpers import Selection
 from archinstall.tui.menu_item import MenuItem, MenuItemGroup
@@ -365,6 +366,34 @@ def package_plan(config):
 
 def prepare_channel():
     subprocess.run(['arche-enable-rolling'], check=True)
+
+
+def _console_heading(width):
+    """Name, role and motto over a rule, as in the installer menus. Plain text off a terminal."""
+    name, role, motto = 'archelinux', 'installer', 'minimal, transparent, yours.'
+    gap = width - 1 - len(name) - 1 - len(role) - len(motto)
+    if gap < 2:
+        motto, gap = '', 0
+    if not sys.stdout.isatty():
+        return [f'{name} {role}' + ' ' * gap + motto, '-' * (width - 1)]
+    # 16-colour codes the Linux console shows exactly: bright white, light grey, dark grey.
+    heading = f'\033[1;97m{name}\033[0m \033[37m{role}\033[0m' + ' ' * gap + f'\033[37m{motto}\033[0m'
+    return [heading, '\033[90m' + '\u2500' * (width - 1) + '\033[0m']
+
+
+def install_banner(log_path):
+    """Open the console phase of the installation with the installer heading."""
+    width = min(shutil.get_terminal_size((80, 25)).columns, 160)
+    if sys.stdout.isatty():
+        print('\033[2J\033[H', end='')
+    print('\n'.join([*_console_heading(width), '',
+                     'Installing archelinux. Keep the computer on; the menu returns when it finishes.',
+                     f'Full log: {log_path}', '']), flush=True)
+
+
+def finish_message(target):
+    """The last words when the installer exits after a successful installation."""
+    print(f'\nInstallation complete. Run reboot to start archelinux, or arch-chroot {target} to change the new system first.')
 
 
 def configure_browser(target, browser):

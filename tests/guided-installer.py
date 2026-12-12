@@ -403,3 +403,32 @@ with TemporaryDirectory() as directory:
     set_shell_variables(fresh, {'GRUB_TIMEOUT': '3'})
     assert fresh.read_text() == 'GRUB_TIMEOUT=3\n'
 print('Boot theme, splash, quiet boot, GRUB settings and login screen passed')
+
+# The installer presents itself as archelinux, in the Litho Dark palette, and fits an 80x25 console.
+import asyncio
+from archinstall.lib.general.general_menu import PostInstallationAction
+from archinstall.lib.mirror.mirror_handler import MirrorListHandler
+from archinstall.tui.components import ARCHE_THEME, TApp, _AppInstance
+
+assert all('archinstall' not in action.value.lower() for action in PostInstallationAction)
+assert not [item.text for item in menu._item_group.items if 'archinstall' in item.text.lower()]
+
+
+async def render_main_menu(size):
+    shown = GlobalMenu(ArchConfig.from_config({}, Arguments()), MirrorListHandler(offline=True), False, title='archelinux')
+    app = TApp.app = _AppInstance(shown)
+    async with app.run_test(size=size) as pilot:
+        await pilot.pause(0.5)
+        assert app.theme == ARCHE_THEME.name and app.current_theme.primary == '#998f9f'
+        text = '\n'.join(strip.text for strip in app.screen._compositor.render_strips())
+        app.exit(None)
+    return text
+
+
+for size in ((80, 25), (160, 50)):
+    screen = asyncio.run(render_main_menu(size))
+    lines = screen.splitlines()
+    assert lines[0].lstrip().startswith('archelinux installer') and 'minimal, transparent, yours.' in lines[0], lines[0]
+    assert len(lines) == size[1] and 'f1 Show/Hide help' in lines[-1], lines
+    assert 'Installer language' in screen and 'rchinstall' not in screen
+print('Branded header, footer hints and wording passed at 80x25 and 160x50')

@@ -43,7 +43,7 @@ setup_bootloader() {
     printf 'default arche-zen.conf\ntimeout 2\neditor no\n' > "$CHROOT/boot/loader/loader.conf"
     for kernel in zen lts; do
       cat > "$CHROOT/boot/loader/entries/arche-$kernel.conf" <<ENTRY
-title Arche Linux ($kernel)
+title archelinux ($kernel)
 linux /vmlinuz-linux-$kernel
 initrd /initramfs-linux-$kernel.img
 options root=UUID=$uuid rw rootflags=logbufs=8,logbsize=256k,allocsize=64M
@@ -56,13 +56,13 @@ ENTRY
     cat > "$CHROOT/etc/grub.d/09_arche" <<GRUB
 #!/bin/sh
 cat <<'ENTRIES'
-menuentry 'Arche Linux (Zen)' {
+menuentry 'archelinux (Zen)' {
   insmod xfs
   search --no-floppy --fs-uuid --set=root $uuid
   linux /boot/vmlinuz-linux-zen root=UUID=$uuid rw rootflags=logbufs=8,logbsize=256k,allocsize=64M
   initrd /boot/initramfs-linux-zen.img
 }
-menuentry 'Arche Linux (LTS)' {
+menuentry 'archelinux (LTS)' {
   insmod xfs
   search --no-floppy --fs-uuid --set=root $uuid
   linux /boot/vmlinuz-linux-lts root=UUID=$uuid rw rootflags=logbufs=8,logbsize=256k,allocsize=64M
@@ -129,7 +129,7 @@ main() {
   pacman-key --init
   pacman-key --populate archlinux
   arche-enable-rolling
-  echo 'Arche Linux: XFS, Zen + LTS, ZRAM, terminal and agent tools.'
+  echo 'archelinux: XFS, Zen + LTS, ZRAM, terminal and agent tools.'
   lsblk -o NAME,SIZE,TYPE,FSTYPE,MOUNTPOINTS
   if [[ $UNATTENDED == false ]]; then ask DISK 'Target disk (absolute /dev/ path): '; fi
   [[ -b $DISK && $(lsblk -dnro TYPE "$DISK") == disk ]] || fail 'Invalid disk'
@@ -183,7 +183,7 @@ main() {
   prepare_user_skeleton
   cp /etc/pacman.conf "$CHROOT/etc/pacman.conf"
   install -Dm644 /etc/os-release "$CHROOT/etc/os-release"
-  printf 'Arche Linux \n' > "$CHROOT/etc/issue"
+  printf 'archelinux \n' > "$CHROOT/etc/issue"
   printf '%s\n' "$HOST_NAME" > "$CHROOT/etc/hostname"
   printf 'LANG=%s\n' "$LOCALE" > "$CHROOT/etc/locale.conf"
   printf '%s UTF-8\n' "$LOCALE" >> "$CHROOT/etc/locale.gen"

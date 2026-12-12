@@ -3,8 +3,8 @@
 
 iso_name="archelinux"
 iso_label="ARCHE_$(date --date="@${SOURCE_DATE_EPOCH:-$(date +%s)}" +%Y%m)"
-iso_publisher="Arche Linux <https://archelinux.github.io/>"
-iso_application="Arche Linux"
+iso_publisher="archelinux <https://archelinux.github.io/>"
+iso_application="archelinux"
 iso_version="$(date --date="@${SOURCE_DATE_EPOCH:-$(date +%s)}" +%Y.%m.%d)"
 install_dir="arch"
 buildmodes=('iso')

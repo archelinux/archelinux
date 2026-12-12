@@ -1,9 +1,9 @@
-NAME="Arche Linux"
-PRETTY_NAME="Arche Linux"
+NAME="archelinux"
+PRETTY_NAME="archelinux"
 ID=arche
 ID_LIKE=arch
 BUILD_ID=rolling
-ANSI_COLOR="38;2;23;147;209"
+ANSI_COLOR="38;2;153;143;159"
 HOME_URL="https://archelinux.github.io"
 DOCUMENTATION_URL="https://archelinux.github.io/docs/"
 SUPPORT_URL="https://archelinux.github.io/community/"

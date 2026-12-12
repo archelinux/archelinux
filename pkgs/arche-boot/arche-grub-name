@@ -1,0 +1,10 @@
+#!/bin/sh
+# GRUB names menu entries "$GRUB_DISTRIBUTOR Linux". The system is called
+# archelinux, so drop the suffix from the script the grub package ships. Package
+# updates restore the script; the pacman hook runs this again after each one.
+# The new names appear the next time grub-mkconfig writes grub.cfg.
+set -eu
+script=/etc/grub.d/10_linux
+[ -f "$script" ] || exit 0
+# shellcheck disable=SC2016  # The ${GRUB_DISTRIBUTOR} text is matched literally.
+sed -i 's/^\([[:space:]]*\)OS="${GRUB_DISTRIBUTOR} Linux"$/\1OS="${GRUB_DISTRIBUTOR}"/' "$script"

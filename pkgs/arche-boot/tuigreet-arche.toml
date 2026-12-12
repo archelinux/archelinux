@@ -1,0 +1,57 @@
+# archelinux login screen look. Edit freely; pacman keeps your copy on upgrades.
+# Preview changes without logging out: tuigreet --mock --config /etc/greetd/tuigreet.toml
+# F2 sessions, F12 power. Colours are Linux console names; black stays pitch black.
+
+[session]
+command = "arche-session"
+sessions_dirs = ["/usr/share/wayland-sessions"]
+xsessions_dirs = ["/usr/share/xsessions"]
+
+[display]
+greeting = "archelinux"
+align_greeting = "left"
+show_title = false
+show_time = true
+time_format = "%H:%M"
+
+[remember]
+username = true
+user_session = true
+
+[secret]
+mode = "characters"
+characters = "•"
+
+[layout]
+width = 34
+window_padding = 1
+container_padding = 1
+prompt_padding = 1
+
+[layout.widgets]
+time_position = "top"
+status_position = "bottom"
+
+[layout.widgets.status_bar]
+show_reset = false
+show_session = true
+show_power = true
+show_background = false
+show_session_status = false
+show_caps_lock = true
+
+[keybindings]
+sessions = 2
+power = 12
+
+[theme]
+container = "black"
+border = "black"
+title = "black"
+text = "gray"
+greet = "white"
+prompt = "gray"
+input = "white"
+time = "darkgray"
+action = "darkgray"
+button = "darkgray"

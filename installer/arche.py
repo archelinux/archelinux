@@ -419,6 +419,8 @@ def configure_boot(installation, config):
         defaults = target / 'etc/default/grub'
         defaults.parent.mkdir(parents=True, exist_ok=True)
         set_shell_variables(defaults, GRUB_SETTINGS)
+        # Entries read "archelinux", not "archelinux Linux"; the package hook keeps this after grub updates.
+        installation.arch_chroot('/usr/lib/arche/arche-grub-name')
 
 
 def skip_swayx_skel(skel):

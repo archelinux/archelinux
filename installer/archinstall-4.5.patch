@@ -460,7 +460,7 @@ index aa64aa5..68fc6f5 100644
  	result = await Selection[GfxDriver](
  		group,
 diff --git a/archinstall/lib/global_menu.py b/archinstall/lib/global_menu.py
-index e8e3cc8..73a3c6f 100644
+index e8e3cc8..5374206 100644
 --- a/archinstall/lib/global_menu.py
 +++ b/archinstall/lib/global_menu.py
 @@ -1,5 +1,7 @@
@@ -468,7 +468,7 @@ index e8e3cc8..73a3c6f 100644
 +from collections.abc import Callable
 +from typing import Any, override
  
-+from archinstall.arche import SHELLS, root_layout_error, select_shell, select_tools
++from archinstall.arche import SHELLS, preview_tunnel, root_layout_error, select_shell, select_tools, select_tunnel
  from archinstall.default_profiles.profile import GreeterType
  from archinstall.lib.applications.application_menu import ApplicationMenu
  from archinstall.lib.args import ArchConfig
@@ -587,11 +587,12 @@ index e8e3cc8..73a3c6f 100644
  class GlobalMenu(AbstractMenu[None]):
  	def __init__(
  		self,
-@@ -60,10 +165,28 @@ class GlobalMenu(AbstractMenu[None]):
+@@ -60,14 +165,39 @@ class GlobalMenu(AbstractMenu[None]):
  
  		super().__init__(self._item_group, config=arch_config, title=title)
  
-+		WORKBENCH.sections = [item for item in self._item_group.items if item.key in _EFFECTS or item.key == SpecialMenuKey.INSTALL.value]
++		WORKBENCH.sections = [item for item in self._item_group.items
++		                      if item.key in _EFFECTS or item.key == SpecialMenuKey.INSTALL.value or item.action is select_tunnel]
 +		WORKBENCH.target = self._target_disk
 +
 +	def _target_disk(self) -> str | None:
@@ -617,7 +618,17 @@ index e8e3cc8..73a3c6f 100644
  				action=self._select_archinstall_language,
  				preview_action=self._prev_archinstall_language,
  				key='archinstall_language',
-@@ -76,13 +199,13 @@ class GlobalMenu(AbstractMenu[None]):
+ 			),
++			# No key: the link must not enter the configuration.
++			MenuItem(
++				text='Tunnel',
++				action=select_tunnel,
++				preview_action=preview_tunnel,
++			),
+ 			MenuItem(
+ 				text=tr('Locales'),
+ 				value=LocaleConfiguration.default(),
+@@ -76,13 +206,13 @@ class GlobalMenu(AbstractMenu[None]):
  				key='locale_config',
  			),
  			MenuItem(
@@ -633,7 +644,7 @@ index e8e3cc8..73a3c6f 100644
  				action=self._select_disk_config,
  				preview_action=self._prev_disk_config,
  				mandatory=True,
-@@ -111,7 +234,7 @@ class GlobalMenu(AbstractMenu[None]):
+@@ -111,7 +241,7 @@ class GlobalMenu(AbstractMenu[None]):
  				key='kernels',
  			),
  			MenuItem(
@@ -642,7 +653,7 @@ index e8e3cc8..73a3c6f 100644
  				value=[],
  				action=select_firmware_optdeps,
  				preview_action=self._prev_firmware_optdeps,
-@@ -119,7 +242,7 @@ class GlobalMenu(AbstractMenu[None]):
+@@ -119,7 +249,7 @@ class GlobalMenu(AbstractMenu[None]):
  			),
  			MenuItem(
  				text=tr('Hostname'),
@@ -651,7 +662,7 @@ index e8e3cc8..73a3c6f 100644
  				action=select_hostname,
  				preview_action=self._prev_hostname,
  				key='hostname',
-@@ -136,6 +259,11 @@ class GlobalMenu(AbstractMenu[None]):
+@@ -136,6 +266,11 @@ class GlobalMenu(AbstractMenu[None]):
  				preview_action=self._prev_profile,
  				key='profile_config',
  			),
@@ -663,7 +674,7 @@ index e8e3cc8..73a3c6f 100644
  			MenuItem(
  				text=tr('Applications'),
  				action=self._select_applications,
-@@ -144,9 +272,9 @@ class GlobalMenu(AbstractMenu[None]):
+@@ -144,9 +279,9 @@ class GlobalMenu(AbstractMenu[None]):
  				key='app_config',
  			),
  			MenuItem(
@@ -675,7 +686,7 @@ index e8e3cc8..73a3c6f 100644
  				preview_action=self._prev_network_config,
  				key='network_config',
  			),
-@@ -158,7 +286,13 @@ class GlobalMenu(AbstractMenu[None]):
+@@ -158,7 +293,13 @@ class GlobalMenu(AbstractMenu[None]):
  				key='pacman_config',
  			),
  			MenuItem(
@@ -690,7 +701,7 @@ index e8e3cc8..73a3c6f 100644
  				action=self._select_additional_packages,
  				value=[],
  				preview_action=self._prev_additional_pkgs,
-@@ -172,7 +306,7 @@ class GlobalMenu(AbstractMenu[None]):
+@@ -172,7 +313,7 @@ class GlobalMenu(AbstractMenu[None]):
  				key='timezone',
  			),
  			MenuItem(
@@ -699,7 +710,7 @@ index e8e3cc8..73a3c6f 100644
  				action=select_ntp,
  				value=True,
  				preview_action=self._prev_ntp,
-@@ -216,10 +350,12 @@ class GlobalMenu(AbstractMenu[None]):
+@@ -216,10 +357,12 @@ class GlobalMenu(AbstractMenu[None]):
  			return item.has_value()
  
  		missing = set()
@@ -713,7 +724,7 @@ index e8e3cc8..73a3c6f 100644
  			)
  
  		# These greeters only show users with UID >= 1000 and have no manual login by default
-@@ -231,7 +367,7 @@ class GlobalMenu(AbstractMenu[None]):
+@@ -231,7 +374,7 @@ class GlobalMenu(AbstractMenu[None]):
  				problematic_greeters = {GreeterType.Sddm}
  				if any(p.default_greeter_type in problematic_greeters for p in profile_config.profile.current_selection):
  					missing.add(
@@ -722,7 +733,7 @@ index e8e3cc8..73a3c6f 100644
  					)
  
  		for item in self._item_group.items:
-@@ -279,7 +415,7 @@ class GlobalMenu(AbstractMenu[None]):
+@@ -279,7 +422,7 @@ class GlobalMenu(AbstractMenu[None]):
  		The options for the global menu are generated with a static text;
  		each entry of the menu needs to be updated with the new translation
  		"""
@@ -731,7 +742,7 @@ index e8e3cc8..73a3c6f 100644
  
  		for o in new_options:
  			if o.key is not None:
-@@ -505,7 +641,7 @@ class GlobalMenu(AbstractMenu[None]):
+@@ -505,7 +648,7 @@ class GlobalMenu(AbstractMenu[None]):
  		warnings: list[str] = []
  
  		if not isinstance(self._arch_config.network_config, NetworkConfiguration):
@@ -740,7 +751,7 @@ index e8e3cc8..73a3c6f 100644
  
  		return warnings
  
-@@ -517,23 +653,23 @@ class GlobalMenu(AbstractMenu[None]):
+@@ -517,23 +660,23 @@ class GlobalMenu(AbstractMenu[None]):
  
  		errors = ''
  		if missing := self._missing_configs():
@@ -787,7 +798,7 @@ index 8bb0520..8fcd0f2 100644
  		return text
  
 diff --git a/archinstall/lib/installer.py b/archinstall/lib/installer.py
-index f6b0b2b..2f69c52 100644
+index f6b0b2b..cd433f8 100644
 --- a/archinstall/lib/installer.py
 +++ b/archinstall/lib/installer.py
 @@ -157,7 +157,7 @@ class Installer:
@@ -949,7 +960,7 @@ index 53d3485..69917e0 100644
  		ret: bool = tui.run(confirm_abort)
  		if ret:
 diff --git a/archinstall/lib/models/bootloader.py b/archinstall/lib/models/bootloader.py
-index 70ced75..002d031 100644
+index 70ced75..3eba784 100644
 --- a/archinstall/lib/models/bootloader.py
 +++ b/archinstall/lib/models/bootloader.py
 @@ -41,9 +41,7 @@ class Bootloader(Enum):

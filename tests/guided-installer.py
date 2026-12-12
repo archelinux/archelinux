@@ -424,7 +424,7 @@ print('Boot theme, splash, quiet boot, GRUB settings and login screen passed')
 import asyncio
 from archinstall.lib.general.general_menu import PostInstallationAction
 from archinstall.lib.mirror.mirror_handler import MirrorListHandler
-from archinstall.tui.components import ARCHE_THEME, TApp, _AppInstance
+from archinstall.tui.components import ARCHE_THEME, TApp, WORKBENCH, _AppInstance
 
 assert all('archinstall' not in action.value.lower() for action in PostInstallationAction)
 assert not [item.text for item in menu._item_group.items if 'archinstall' in item.text.lower()]
@@ -502,10 +502,12 @@ from archinstall.tui.result import Result, ResultType
 
 tunnel_item = next(item for item in menu._item_group.items if item.text == 'Tunnel')
 assert tunnel_item.key is None and tunnel_item.action is arche.select_tunnel
-assert arche.TUNNEL == {'link': None, 'summary': None} and arche.tunnel_summary() == 'Tunnel: off.'
+assert menu._item_group.items.index(tunnel_item) == 1 and 'Tunnel' in [item.text for item in WORKBENCH.sections]
+assert arche.TUNNEL == {'link': None, 'summary': None, 'connected': False} and arche.tunnel_summary(config) == 'Tunnel: off'
+assert arche.preview_tunnel(tunnel_item) == tunnel_item.preview_action(tunnel_item) == 'value\noff'
 assert 'arche-tunnel' not in package_plan(config)
 link = 'vless://0e3f6c8a-1b2c-4d5e-8f90-123456789abc@192.0.2.10:443?security=reality&sni=www.example.com&pbk=' + 'A' * 43 + '&flow=xtls-rprx-vision'
-inputs = [Result(ResultType.Selection, _data='vless://bad'), Result(ResultType.Selection, _data=f'  {link}\n')]
+inputs = ['vless://bad', f'  {link}\n']
 notices, commands = [], []
 
 
@@ -519,9 +521,13 @@ def fake_run(command, input=None, **kwargs):
 class FakeInput:
     def __init__(self, **kwargs):
         assert kwargs['password'] is True
+        self.refused = kwargs['validator_callback']
 
     async def show(self):
-        return inputs.pop(0)
+        # Like InputScreen: a refused link shows the reason and the field stays.
+        while (value := inputs.pop(0)) is not None and (reason := self.refused(value)):
+            notices.append(reason)
+        return Result(ResultType.Skip) if value is None else Result(ResultType.Selection, _data=value)
 
 
 class FakeNotify:
@@ -544,14 +550,17 @@ with patch('archinstall.arche.subprocess.run', side_effect=fake_run), patch('arc
         patch('archinstall.arche.Notify', FakeNotify), patch('archinstall.arche.Loading', FakeLoading):
     summary = asyncio.run(arche.select_tunnel(None))
 assert summary == '192.0.2.10:443 (VLESS REALITY, cover site www.example.com)'
-assert notices == ['the link is not valid.', 'Tunnel on. This live system and the installed system send everything through the server.']
+assert notices == ['the link is not valid.']
 assert [command for command, _ in commands] == [['arche-tunnel', 'check', '-'], ['arche-tunnel', 'check', '-'],
-                                                ['arche-tunnel', 'set', '-'], ['arche-tunnel', 'test', '--wait', '45']]
+                                                ['arche-tunnel', 'check', '-'], ['arche-tunnel', 'set', '-'],
+                                                ['arche-tunnel', 'test', '--wait', '45']]
 assert all(link not in ' '.join(command) for command, _ in commands)
-assert arche.TUNNEL == {'link': link, 'summary': summary}
+assert arche.TUNNEL == {'link': link, 'summary': summary, 'connected': True}
 assert 'arche-tunnel' in package_plan(config)
 assert link not in str(config.safe_config()) and 'pbk' not in config.user_config_to_json()
-assert arche.tunnel_summary().startswith('Tunnel: all traffic through 192.0.2.10:443') and summary in arche.preview_tunnel(tunnel_item)
+assert arche.tunnel_summary(config) == f'Tunnel: {summary}' and arche.preview_tunnel(tunnel_item).startswith(f'value\non\n{summary}\n\nfiles\n')
+manual = ArchConfig.from_config({'network_config': {'type': 'manual', 'nics': [{'iface': 'eth0', 'dhcp': True}]}}, Arguments())
+assert 'use DHCP' in arche.tunnel_summary(manual)
 with patch('archinstall.arche.subprocess.run', return_value=subprocess.CompletedProcess([], 0, '', '')) as run:
     arche.configure_tunnel(Path('/mnt'))
     run.assert_called_once_with(['arch-chroot', '/mnt', 'arche-tunnel', 'set', '--offline', '-'],
@@ -574,17 +583,18 @@ with TemporaryDirectory() as target, patch('archinstall.arche.shutil.copytree'),
     configure.assert_called_once_with(Path(target))
     assert call('bluetooth.service') not in installation.enable_service.call_args_list
 # The tunnel does not connect: the link is kept (the kill switch is already on) and the user is told.
-inputs[:] = [Result(ResultType.Selection, _data=link)]
+inputs[:] = [link]
 notices.clear()
 with patch('archinstall.arche.subprocess.run', side_effect=lambda command, **kwargs: subprocess.CompletedProcess(
         command, 1 if command[1] == 'test' else 0, summary, '')), patch('archinstall.arche.Input', FakeInput), \
         patch('archinstall.arche.Notify', FakeNotify), patch('archinstall.arche.Loading', FakeLoading):
     assert asyncio.run(arche.select_tunnel(None)) == summary
-assert notices[0].startswith('The kill switch is on, but the tunnel does not connect')
+assert notices[0].startswith('No connection through the tunnel.') and 'no connection' in arche.preview_tunnel(tunnel_item)
 # Skipping keeps the previous choice and runs nothing.
-inputs[:] = [Result(ResultType.Skip)]
+inputs[:] = [None, '']
 with patch('archinstall.arche.subprocess.run') as run, patch('archinstall.arche.Input', FakeInput):
     assert asyncio.run(arche.select_tunnel('kept')) == 'kept'
+    assert asyncio.run(arche.select_tunnel(None)) is None
     run.assert_not_called()
-arche.TUNNEL.update(link=None, summary=None)
+arche.TUNNEL.update(link=None, summary=None, connected=False)
 print('Tunnel step passed')

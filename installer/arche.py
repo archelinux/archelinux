@@ -32,7 +32,7 @@ DESKTOP_PACKAGES = {
     'arche-swayfx': ['xdg-desktop-portal-wlr'],
     'sway': ['xdg-desktop-portal-wlr'],
     'niri': ['xwayland-satellite', 'xdg-desktop-portal-gnome'],
-    'hyprland': ['xdg-desktop-portal-hyprland', 'hyprpolkitagent'],
+    'hyprland': ['xdg-desktop-portal-hyprland'],
 }
 # Login shell for new accounts: label, path, packages.
 SHELLS = {

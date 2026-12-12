@@ -35,6 +35,30 @@ scripted. Slow machines may require increasing that boot allowance.
 The test exercises virtual hardware, not proprietary NVIDIA/CUDA driver loading,
 physical Wi-Fi, suspend/resume, or the BIOS installation path.
 
+## Tunnel leak test
+
+Build the `xray` and `arche-tunnel` packages into a directory, then build a
+minimal installed system with the tunnel configured. This step needs Arch Linux
+(pacstrap) as root, for example in a privileged Arch container:
+
+```sh
+sudo bash tests/qemu/tunnel-image.sh REPO_DIR out/tunnel-image
+sudo python3 tests/qemu/tunnel-leak.py out/tunnel-image REPO_DIR --work out/tunnel-leak
+```
+
+The leak test runs an Xray VLESS+REALITY server on the host, which the guest
+reaches at 10.0.2.2, and records every frame of the guest's network device from
+power-on with QEMU's filter-dump. It checks DNS, connections, ping, IPv6, a
+stopped and a killed Xray, network restarts, nftables reloads, a container
+network with a Docker-like accept-all firewall, a bridged physical interface,
+`arche-tunnel off` and `set` at runtime, a second boot with a new MAC address,
+and a boot with a broken kill switch, which must keep the network down. It
+fails if the guest sends anything except ARP, DHCPv4 without a host name or
+machine-derived client ID, or TCP to the tunnel server, or if the host name or
+machine ID appear in any frame. A capture of direct traffic after `arche-tunnel off`
+checks that the analysis does report leaks. The server needs internet access. Captures and
+`results.json` stay in the work directory.
+
 ## Acceptance record — 2026-11-11
 
 The final fresh-disk run used out/rc5/archelinux-2026.11.10-x86_64.iso and

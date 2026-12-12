@@ -525,6 +525,11 @@ class Server:
     """VLESS+REALITY server on the host, reached by the guest at 10.0.2.2."""
 
     def __init__(self, work, repo, keys, target_port):
+        # Xray listens with SO_REUSEPORT: a server left from another run would
+        # silently take half of the connections.
+        with socket.socket() as probe:
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            probe.bind(('127.0.0.1', int(keys['port'])))
         package = sorted(Path(repo).glob('xray-[0-9]*.pkg.tar.zst'))[-1]
         self.binary = work / 'xray-server'
         subprocess.run(['tar', '--zstd', '-xOf', str(package), 'usr/bin/xray'], stdout=open(self.binary, 'wb'), check=True)

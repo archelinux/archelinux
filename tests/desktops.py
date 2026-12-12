@@ -20,6 +20,11 @@ for stock in ('niri', 'hypr'):
     assert not (share / stock).exists() and not (skel / '.config' / stock).exists(), stock
 assert not (share / 'waybar').exists()
 assert not (root / 'pkgs/arche-tui-stack/files/usr/lib/arche/arche-waybar').exists()
+# Dark mode is a SwayX preference: arche-swayfx ships it, the workspace package does not.
+override = '90_arche-dark.gschema.override'
+assert override in (root / 'pkgs/arche-swayfx/PKGBUILD').read_text()
+assert override not in (root / 'pkgs/arche-tui-stack/PKGBUILD').read_text()
+assert "color-scheme='prefer-dark'" in (root / 'pkgs/arche-swayfx' / override).read_text()
 
 with tempfile.TemporaryDirectory() as directory:
     home = Path(directory)

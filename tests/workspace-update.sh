@@ -15,7 +15,8 @@ if arche-mtp get 4294967295 /tmp/invalid-mtp-target; then
 else
   test "$?" -eq 2
 fi
-test "$(GSETTINGS_BACKEND=memory gsettings get org.gnome.desktop.interface color-scheme)" = "'prefer-dark'"
+# Stock desktops keep their color preference; only arche-swayfx sets dark mode.
+test ! -e /usr/share/glib-2.0/schemas/90_arche-dark.gschema.override
 runuser -u nobody -- less "$guide" | cmp - "$guide"
 source /root/arche-install
 CHROOT=/

@@ -46,6 +46,7 @@ SNI = b'www.example.com'
 
 PRELUDE = r'''
 fail() { if "$@"; then echo "UNEXPECTED SUCCESS: $*"; return 1; fi; echo "blocked as expected: $*"; }
+retry() { for n in 1 2 3 4 5 6; do "$@" && return; sleep 2; done; echo "kept failing: $*"; return 1; }  # for requests that must succeed
 nic=$(basename "$(dirname "$(ls -d /sys/class/net/*/device | head -n1)")")
 port=$(cat /run/arche-test/port)
 udp_probe() {  # UDP to public resolvers and LAN services; must never leave unencrypted
@@ -129,8 +130,8 @@ nft list table netdev arche_tunnel
 resolvectl dns
 resolvectl status | grep -q 'DNSOverTLS'
 fail grep -q 10.0.2.3 <(resolvectl dns $nic)
-resolvectl query archlinux.org
-getent ahostsv4 example.org
+retry resolvectl query archlinux.org
+retry getent ahostsv4 example.org
 curl -fsS --max-time 30 --retry 4 --retry-all-errors -o /dev/null https://archlinux.org/
 curl -fsS --max-time 30 --retry 4 --retry-all-errors https://www.cloudflare.com/cdn-cgi/trace | grep -E '^(ip|warp)='
 ping -c2 -W2 1.1.1.1 || true
@@ -243,7 +244,7 @@ table ip dockerish {
 }
 NFT
 ip netns exec leak1 curl -fsS --max-time 30 --retry 4 --retry-all-errors -o /dev/null http://1.1.1.1/
-ip netns exec leak1 curl -fsS --max-time 30 --retry 4 --retry-all-errors -o /dev/null --resolve archlinux.org:443:$(getent ahostsv4 archlinux.org | awk 'NR==1{print $1}') https://archlinux.org/
+ip netns exec leak1 curl -fsS --max-time 30 --retry 4 --retry-all-errors -o /dev/null --resolve archlinux.org:443:$(retry getent ahostsv4 archlinux.org | awk '/^[0-9]/ && !seen++ {print $1}') https://archlinux.org/
 # Route the container around the tunnel: the kill switch still drops it.
 ip rule add from 10.99.0.0/24 lookup main priority 100
 fail ip netns exec leak1 curl -sS --max-time 5 http://1.1.1.1/

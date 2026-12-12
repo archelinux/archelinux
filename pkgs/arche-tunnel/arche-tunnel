@@ -602,7 +602,7 @@ def command_set(args):
     # settings could renew a lease with the host name, and nothing should tie
     # the old address to the new one.
     load_rules(kill_switch(server, *uids(root), packet_mark(root), local=False))
-    run('/usr/lib/systemd/systemd-sysctl', str(root / 'etc/sysctl.d/99-arche-tunnel.conf'))
+    apply_sysctls(root)
     was_running = {unit: active(unit) for unit in NETWORK_SERVICES}
     run('systemctl', 'stop', 'arche-tunnel.service', *NETWORK_SERVICES, check=False)
     reset_interfaces()
@@ -621,6 +621,10 @@ def load_rules(text):
     result = subprocess.run(['nft', '-f', '-'], input=text, capture_output=True, text=True, check=False)
     if result.returncode:
         raise SystemExit('arche-tunnel: the kill switch did not load:\n' + result.stderr)
+
+
+def apply_sysctls(root):
+    run('/usr/lib/systemd/systemd-sysctl', str(root / 'etc/sysctl.d/99-arche-tunnel.conf'))
 
 
 def reset_interfaces():
@@ -665,8 +669,8 @@ def command_apply(args):
 
     At boot (--boot) any failure loads rules that block everything but
     loopback and exits non-zero, so the network services do not start. After
-    a package upgrade it updates the files, and the live rules when they are
-    loaded."""
+    a package upgrade it updates the files, and the live rules and
+    sysctls when the rules are loaded."""
     require_root()
     root = Path('/')
     if not configured(root):
@@ -687,6 +691,8 @@ def command_apply(args):
         run('nft', '-f', str(root / KILL_SWITCH))
     elif not in_chroot() and ('inet', TABLE) in loaded_tables():
         run('nft', '-f', str(root / KILL_SWITCH))
+        run('systemctl', 'daemon-reload', check=False)
+        apply_sysctls(root)
         if changed:
             run('systemctl', 'try-restart', 'arche-tunnel.service', check=False)
     return 0

@@ -302,7 +302,11 @@ assert service['Unit']['After'] == ['arche-kill-switch.service systemd-networkd.
 xray0_netdev = ini('00-arche-tunnel-xray0.netdev')
 assert xray0_netdev == {'NetDev': {'Name': ['xray0'], 'Kind': ['tun'], 'MTUBytes': ['1500']},
                         'Tun': {'User': ['xray'], 'Group': ['xray']}}
-assert 'tun-persistent.patch' in (ROOT / 'pkgs/xray/PKGBUILD').read_text()
+xray_pkgbuild = (ROOT / 'pkgs/xray/PKGBUILD').read_text()
+assert 'tun-persistent.patch' in xray_pkgbuild
+# arche-tunnel needs exactly the patched build in this repository.
+xray_version, xray_release = (re.search(rf'^{key}=(\S+)$', xray_pkgbuild, re.M)[1] for key in ('pkgver', 'pkgrel'))
+assert f"depends=('xray={xray_version}-{xray_release}' " in pkgbuild and int(xray_release) >= 2
 for key, value in {'User': 'xray', 'Group': 'xray', 'Restart': 'always', 'StandardOutput': 'null', 'StandardError': 'null',
                    'CapabilityBoundingSet': '',
                    'NoNewPrivileges': 'yes', 'ProtectSystem': 'strict', 'ProtectHome': 'yes', 'PrivateTmp': 'yes',
@@ -559,7 +563,9 @@ with patch.object(tunnel, 'require_root'), patch.object(tunnel, 'configured', re
     with patch.object(tunnel, 'in_chroot', return_value=False), \
             patch.object(tunnel, 'loaded_tables', return_value={('inet', 'arche_tunnel')}):
         assert run_cli('apply')[0] == 0
-    assert commands == [('nft', '-f', '/etc/arche-tunnel/kill-switch.nft'), ('systemctl', 'try-restart', 'arche-tunnel.service')]
+    assert commands == [('nft', '-f', '/etc/arche-tunnel/kill-switch.nft'), ('systemctl', 'daemon-reload'),
+                        ('/usr/lib/systemd/systemd-sysctl', '/etc/sysctl.d/99-arche-tunnel.conf'),
+                        ('systemctl', 'try-restart', 'arche-tunnel.service')]
 with patch.object(tunnel, 'require_root'), patch.object(tunnel, 'configured', return_value=False), \
         patch.object(tunnel, 'run') as run:
     assert run_cli('apply', '--boot')[0] == 0 and not run.called, 'no tunnel: nothing loads'

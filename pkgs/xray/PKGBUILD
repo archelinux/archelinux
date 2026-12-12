@@ -3,7 +3,7 @@
 # everything through one server and never needs country or domain lists.
 pkgname=xray
 pkgver=26.11.9
-pkgrel=1
+pkgrel=2
 pkgdesc='Xray-core proxy platform (VLESS, REALITY, TUN), without geo data'
 arch=('x86_64')
 url='https://github.com/XTLS/Xray-core'

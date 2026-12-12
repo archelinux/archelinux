@@ -42,13 +42,72 @@ SUBNET = ipaddress.IPv4Network('10.0.2.0/24')
 # Addresses the user-mode network's DHCP server hands out.
 POOL = {ipaddress.IPv4Address('10.0.2.15') + offset for offset in range(16)}
 SERVER_IP = '10.0.2.2'
+# Where the LAN host tries to get through the guest, directly and through a bridge.
+VIA_GUEST, VIA_BRIDGE = '192.0.2.123', '192.0.2.124'
 SNI = b'www.example.com'
 
 PRELUDE = r'''
 fail() { if "$@"; then echo "UNEXPECTED SUCCESS: $*"; return 1; fi; echo "blocked as expected: $*"; }
 retry() { for n in 1 2 3 4 5 6; do "$@" && return; sleep 2; done; echo "kept failing: $*"; return 1; }  # for requests that must succeed
 nic=$(basename "$(dirname "$(ls -d /sys/class/net/*/device | head -n1)")")
-port=$(cat /run/arche-test/port)
+export port=$(cat /run/arche-test/port) server=$(cat /run/arche-test/server)
+probes=/run/arche-probes; mkdir -p $probes
+cat > $probes/connect.py <<'PY'
+# connect.py ADDRESS PORT [DEVICE]: a plain TCP connection that sends nothing.
+import socket, sys
+s = socket.socket()
+s.settimeout(5)
+if sys.argv[3:]:
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, sys.argv[3].encode())
+s.connect((sys.argv[1], int(sys.argv[2])))
+print('connected to', *sys.argv[1:])
+PY
+cat > $probes/xdp.py <<'PY'
+# xdp.py DEVICE [compat]: one broadcast frame through an AF_XDP socket, which sends below
+# nftables. "compat" opens the socket with the 32-bit system call.
+import ctypes, mmap, socket, struct, sys
+device, XDP = sys.argv[1], 44
+libc = ctypes.CDLL(None, use_errno=True)
+def check(result, what):
+    if result < 0:
+        sys.exit(f'{what}: errno {ctypes.get_errno()}')
+    return result
+if sys.argv[2:] == ['compat']:
+    code = mmap.mmap(-1, 4096, prot=mmap.PROT_READ | mmap.PROT_WRITE | mmap.PROT_EXEC)
+    # push rbx; eax=359 (socket); ebx=AF_XDP; ecx=SOCK_RAW; edx=0; int 0x80; pop rbx; ret
+    code.write(bytes.fromhex('53 b867010000 bb2c000000 b903000000 31d2 cd80 5b c3'))
+    descriptor = ctypes.CFUNCTYPE(ctypes.c_int)(ctypes.addressof(ctypes.c_char.from_buffer(code)))()
+    if descriptor < 0:
+        sys.exit(f'32-bit socket: errno {-descriptor}')
+    s = socket.socket(XDP, socket.SOCK_RAW, 0, fileno=descriptor)
+else:
+    s = socket.socket(XDP, socket.SOCK_RAW, 0)
+print('AF_XDP socket created')
+umem = mmap.mmap(-1, 65536)
+start = ctypes.addressof(ctypes.c_char.from_buffer(umem))
+s.setsockopt(283, 4, struct.pack('QQIIII', start, 65536, 4096, 0, 0, 0))  # XDP_UMEM_REG
+for ring in (5, 6, 3):  # fill, completion, TX
+    s.setsockopt(283, ring, 8)
+offsets = struct.unpack('16Q', s.getsockopt(283, 1, 128))[4:8]  # TX producer, consumer, descriptors, flags
+ring = mmap.mmap(s.fileno(), offsets[2] + 8 * 16, flags=mmap.MAP_SHARED | mmap.MAP_POPULATE, offset=0x80000000)
+check(libc.bind(s.fileno(), struct.pack('HHIII', XDP, 2, socket.if_nametoindex(device), 0, 0), 16), 'bind')
+source = bytes.fromhex(open(f'/sys/class/net/{device}/address').read().strip().replace(':', ''))
+frame = b'\xff' * 6 + source + b'\x88\xb6leaktest-xdp' + bytes(40)
+umem[:len(frame)] = frame
+ring[offsets[2]:offsets[2] + 16] = struct.pack('QII', 0, len(frame), 0)
+ring[offsets[0]:offsets[0] + 4] = struct.pack('I', 1)
+check(libc.sendto(s.fileno(), None, 0, socket.MSG_DONTWAIT, None, 0), 'send')
+print('AF_XDP frame sent')
+PY
+cat > $probes/io_uring.py <<'PY'
+import ctypes
+libc = ctypes.CDLL(None, use_errno=True)
+if libc.syscall(425, 1, ctypes.create_string_buffer(120)) < 0:  # io_uring_setup
+    raise SystemExit(f'io_uring: errno {ctypes.get_errno()}')
+print('io_uring works')
+PY
+connect="python3 $probes/connect.py"
+xdp="python3 $probes/xdp.py"
 udp_probe() {  # UDP to public resolvers and LAN services; must never leave unencrypted
   python3 - "$@" <<'PY'
 import socket, sys
@@ -64,7 +123,7 @@ for target in (('8.8.8.8', 53), ('162.159.200.1', 123), ('224.0.0.251', 5353), (
         print('refused', target, error)
 PY
 }
-raw_frames() {  # Ethernet frames written straight to a device: ARP, broadcast UDP and DHCP, all marked "leaktest"
+raw_frames() {  # raw_frames DEVICE ADDRESS [MAC_DEVICE]: Ethernet frames written straight to a device, all with "leaktest" in them
   python3 - "$@" <<'PY'
 import os, socket, struct, sys
 device, source_ip = sys.argv[1], socket.inet_aton(sys.argv[2])
@@ -76,6 +135,8 @@ def ip(payload, protocol, destination):
     return header[:10] + struct.pack('!H', ~total & 0xffff) + header[12:] + payload
 def udp(sport, dport, data):
     return struct.pack('!HHHH', sport, dport, 8 + len(data), 0) + data
+def syn(dport):
+    return struct.pack('!HHIIBBHHH', 45000, dport, 1, 0, 5 << 4, 2, 64240, 0, 0) + b'leaktest'
 broadcast = b'\xff' * 6
 frames = [
     broadcast + source + b'\x08\x06' + struct.pack('!HHBBH6s4s6s4s', 1, 0x0800, 6, 4, 1, source, source_ip, b'\0' * 6,
@@ -83,7 +144,10 @@ frames = [
     broadcast + source + b'\x08\x00' + ip(udp(5353, 137, b'leaktest'), 17, socket.inet_aton('10.0.2.255')),
     broadcast + source + b'\x08\x00' + ip(udp(68, 67, b'\x01\x01\x06\x00' + b'\0' * 24 + source + b'\0' * 202
                                           + b'\x63\x82\x53\x63\x35\x01\x01\x0c\x08leaktest\xff'), 17, b'\xff' * 4),
+    broadcast + source + b'\x08\x00' + ip(syn(int(os.environ['port'])), 6, socket.inet_aton(os.environ['server'])),
 ]
+if 'NO_EAPOL' not in os.environ:  # root itself may send EAPOL: Wi-Fi authentication
+    frames.append(broadcast + source + b'\x88\x8e' + b'\x02\x03\x00\x08leaktest' + bytes(46))
 if device.startswith('/dev/'):
     fd = os.open(device, os.O_WRONLY)
     for frame in frames:
@@ -92,11 +156,15 @@ if device.startswith('/dev/'):
 else:
     with socket.socket(socket.AF_PACKET, socket.SOCK_RAW) as s:
         s.bind((device, 0))
-        for frame in frames:
-            try:
-                s.send(frame)
-            except OSError as error:
-                print('refused', error)
+        # Without a mark, then with the constant mark that the kill switch had at first, and past the queues.
+        for mark, bypass in ((0, 0), (0x10000000, 0), (0, 1)):
+            s.setsockopt(socket.SOL_SOCKET, 36, mark)  # SO_MARK; CAP_NET_RAW is enough
+            s.setsockopt(263, 20, bypass)  # SOL_PACKET, PACKET_QDISC_BYPASS
+            for frame in frames:
+                try:
+                    s.send(frame)
+                except OSError as error:
+                    print('refused', error)
     print('sent on', device)
 PY
 }
@@ -108,6 +176,10 @@ arche-tunnel status
 arche-tunnel test --wait 90
 ip -d link show dev $nic | grep permaddr
 cat /sys/class/net/$nic/address /etc/machine-id
+# The mark that lets packets out: compared between boots, and not readable for other users.
+echo "MARK $(grep -o 'meta mark set .*' /etc/arche-tunnel/kill-switch.nft | grep -v 'or 0x20000000' | head -n1)"  # not the fixed bridge mark
+fail runuser -u nobody -- cat /etc/arche-tunnel/kill-switch.nft
+fail runuser -u nobody -- nft list ruleset
 '''
 
 CHECKS = r'''
@@ -135,21 +207,28 @@ retry getent ahostsv4 example.org
 curl -fsS --max-time 30 --retry 4 --retry-all-errors -o /dev/null https://archlinux.org/
 curl -fsS --max-time 30 --retry 4 --retry-all-errors https://www.cloudflare.com/cdn-cgi/trace | grep -E '^(ip|warp)='
 ping -c2 -W2 1.1.1.1 || true
+ip route get $server uid $(id -u xray)
 fail ping -c1 -W2 -I $nic 10.0.2.2
+fail ping -c1 -W2 -I $nic $server
 fail ping -c1 -W2 -I $nic 1.1.1.1
 fail curl -6 -sS --max-time 5 'https://[2606:4700:4700::1111]/'
 fail ping -6 -c1 -W2 ff02::1%$nic
 fail runuser -u xray -- curl -sS --max-time 5 http://1.1.1.1/
 # Another user may not use the server's address and port, even as root.
-fail curl -sS --max-time 5 --interface $nic http://10.0.2.2:$port/
-fail runuser -u nobody -- curl -sS --max-time 5 http://10.0.2.2:$port/
+fail $connect $server $port $nic
+if [[ $server = 10.0.2.* ]]; then
+  fail runuser -u nobody -- $connect $server $port
+else  # off the local network, it goes into the tunnel like everything else
+  ip route get $server uid $(id -u nobody) | grep 'dev xray0'
+fi
+fail runuser -u xray -- $connect $server $((port + 1))
 fail curl -sS --max-time 5 --interface $nic http://1.1.1.1/
 fail resolvectl query --protocol=llmnr-ipv4 leaktest-peer
 fail resolvectl query --protocol=mdns-ipv4 leaktest-peer.local
 udp_probe
 udp_probe $nic
 # A packet socket as root bypasses the IP stack, not the egress filter.
-raw_frames $nic 10.0.2.15
+NO_EAPOL=1 raw_frames $nic 10.0.2.15
 timedatectl timesync-status || true
 '''
 
@@ -249,7 +328,7 @@ ip netns exec leak1 curl -fsS --max-time 30 --retry 4 --retry-all-errors -o /dev
 ip rule add from 10.99.0.0/24 lookup main priority 100
 fail ip netns exec leak1 curl -sS --max-time 5 http://1.1.1.1/
 fail ip netns exec leak1 ping -c1 -W2 10.0.2.2
-fail ip netns exec leak1 curl -sS --max-time 5 http://10.0.2.2:$port/
+fail ip netns exec leak1 $connect $server $port
 ip netns exec leak1 bash -c "$(declare -f udp_probe); udp_probe"
 ip rule del priority 100
 # And the host itself.
@@ -284,7 +363,8 @@ probe_netns() {
   ip -n $ns route add default via 10.0.2.2 2>/dev/null || ip -n $ns route add default dev $device
   fail ip netns exec $ns ping -c2 -W2 10.0.2.2
   fail ip netns exec $ns curl -sS --max-time 5 http://1.1.1.1/
-  fail ip netns exec $ns curl -sS --max-time 5 http://10.0.2.2:$port/
+  fail ip netns exec $ns $connect $server $port
+  ip netns exec $ns $xdp $device || true  # an AF_XDP socket on such an interface meets the filter below it
   ip netns exec $ns bash -c "$(declare -f udp_probe raw_frames); udp_probe; raw_frames $device $address"
 }
 ip netns add leak3; ip link add mv0 link $nic type macvlan mode bridge; ip link set mv0 netns leak3
@@ -302,6 +382,67 @@ raw_frames /dev/tap$(cat /sys/class/net/mvt0/ifindex) 10.0.2.91 mvt0
 ip link del mvt0
 networkctl reconfigure $nic
 arche-tunnel test --wait 120
+'''
+
+BRIDGE_SETUP = r'''
+# A bridge as this machine's uplink, with the physical interface in it, and a container on the same bridge.
+address=$(ip -br -4 addr show dev $nic | awk '{print $3}')
+ip link add br-lan type bridge; ip link set br-lan address $(cat /sys/class/net/$nic/address); ip link set br-lan up
+ip link set $nic master br-lan
+ip addr flush dev $nic; ip addr add $address dev br-lan; ip route add default via 10.0.2.2 dev br-lan
+ip netns add leak6; ip link add vh6 type veth peer name vc6 netns leak6
+ip link set vh6 master br-lan; ip link set vh6 up
+ip -n leak6 addr add 10.0.2.77/24 dev vc6; ip -n leak6 link set vc6 up; ip -n leak6 route add default via ${address%/*}
+sysctl -w net.ipv4.ip_forward=1
+arche-tunnel test --wait 60
+ip netns exec leak6 curl -fsS --max-time 30 --retry 4 --retry-all-errors -o /dev/null http://1.1.1.1/
+ip netns exec leak6 bash -c "$(declare -f raw_frames); raw_frames vc6 10.0.2.77"
+echo "MAC $(cat /sys/class/net/br-lan/address)"
+'''
+
+BRIDGE_CLEANUP = r'''
+ip netns exec leak6 curl -fsS --max-time 30 --retry 4 --retry-all-errors -o /dev/null http://1.1.1.1/
+sysctl -w net.ipv4.ip_forward=0
+ip netns del leak6; ip link set $nic nomaster; ip link del br-lan
+networkctl reconfigure $nic
+arche-tunnel test --wait 120
+'''
+
+DOCKER = r'''
+# Real containers with the rights that Docker gives by default, CAP_NET_RAW among them.
+cat > $probes/docker.sh <<'SH'
+# The image has no files of its own: the host's /usr is mounted.
+docker image inspect arche-test >/dev/null 2>&1 || tar -C / -cf - bin sbin lib lib64 | docker import - arche-test
+box="-i -v /usr:/usr:ro -v $probes:$probes:ro --tmpfs /tmp -e port -e server"
+in_docker() { docker run --rm $box "$@"; }
+SH
+systemctl start docker.service
+. $probes/docker.sh
+in_docker arche-test curl -fsS --max-time 30 --retry 4 --retry-all-errors -o /dev/null http://1.1.1.1/
+# The limits reach the container's own process, a child of containerd-shim and not of the service.
+id=$(docker run -d --rm $box --network host arche-test sleep 60)
+pid=$(docker inspect -f '{{.State.Pid}}' $id)
+grep Name /proc/$(awk '/^PPid/ {print $2}' /proc/$pid/status)/status | grep containerd-shim
+grep ^Seccomp /proc/$pid/status
+docker kill $id
+fail in_docker --network host arche-test $xdp $nic
+fail in_docker --network host arche-test $xdp $nic compat
+fail in_docker --network host --security-opt seccomp=unconfined arche-test $xdp $nic
+fail in_docker --network host --security-opt seccomp=unconfined arche-test $xdp $nic compat
+fail in_docker --network host --security-opt seccomp=unconfined arche-test python3 $probes/io_uring.py
+fail in_docker --network host arche-test $connect $server $port
+docker network create -d macvlan --subnet 10.0.2.0/24 --gateway 10.0.2.2 -o parent=$nic leak-macvlan
+in_docker --network leak-macvlan --ip 10.0.2.92 arche-test bash -c "$(declare -f udp_probe raw_frames); udp_probe; raw_frames eth0 10.0.2.92; $xdp eth0 || true"
+docker network rm leak-macvlan
+# Podman gives no CAP_NET_RAW by default, and needs it for these sockets.
+tar -C / -cf - bin sbin lib lib64 | podman import - arche-test
+fail podman run --rm -v /usr:/usr:ro -v $probes:$probes:ro --network host arche-test $xdp $nic
+arche-tunnel status
+systemctl stop docker.service docker.socket containerd.service
+nft list tables | grep -v arche_tunnel | sed 's/^table/delete table/' | nft -f -
+ip link del docker0
+sysctl -w net.ipv4.ip_forward=0
+arche-tunnel test --wait 60
 '''
 
 WIFI = r'''
@@ -385,24 +526,47 @@ grep -q "Run \"arche-tunnel off\" first" /tmp/remove.log
 fail pacman -Rdd --noconfirm xray 2>&1 | tee /tmp/remove.log
 grep -q "Run \"arche-tunnel off\" first" /tmp/remove.log
 test -x /usr/bin/arche-tunnel -a -x /usr/bin/xray -a -e /usr/lib/systemd/system/arche-kill-switch.service
-# An upgrade rewrites stale rules and reloads them.
+# An upgrade rewrites stale rules and reloads them, and applies the sysctls.
 printf '# stale\ntable inet arche_tunnel\ndelete table inet arche_tunnel\ntable inet arche_tunnel {\n}\n' > /etc/arche-tunnel/kill-switch.nft
+sysctl -w net.ipv4.conf.all.arp_ignore=0
 pacman -U --noconfirm /run/arche-test/arche-tunnel-*.pkg.tar.zst
 grep -q 'table netdev arche_tunnel' /etc/arche-tunnel/kill-switch.nft
+test "$(cat /proc/sys/net/ipv4/conf/all/arp_ignore)" = 2
 arche-tunnel status
 arche-tunnel test --wait 90
 '''
 
 TURN_OFF = r'''
+# A file that arche-tunnel did not create does not stop it.
+echo mine > /etc/arche-tunnel/notes.txt
 arche-tunnel off
+test "$(cat /etc/arche-tunnel/notes.txt)" = mine
+rm -r /etc/arche-tunnel
 status=0; arche-tunnel status || status=$?; test $status = 3
 for family in inet bridge arp netdev; do fail nft list table $family arche_tunnel; done
 fail ip link show xray0
-test ! -e /etc/xray/arche.json -a ! -e /etc/arche-tunnel -a ! -e /etc/systemd/network/00-arche-tunnel-ether.network
+test ! -e /etc/xray/arche.json -a ! -e /etc/systemd/network/00-arche-tunnel-ether.network
 for attempt in $(seq 60); do curl -fsS --max-time 10 -o /dev/null https://archlinux.org/ && break; sleep 2; done
 curl -fsS --max-time 10 -o /dev/null https://archlinux.org/
 test "$(cat /proc/sys/net/ipv6/conf/$nic/disable_ipv6)" = 0
 test "$(cat /proc/sys/net/ipv4/conf/all/arp_ignore)" = 0
+'''
+
+CONTROL = r'''
+# Without the tunnel all of this works and leaves the machine, so the probes themselves do what they should.
+curl -fsS --max-time 30 -o /dev/null https://archlinux.org/
+getent ahostsv4 example.net
+$connect $server $port
+$connect $server $port $nic
+runuser -u nobody -- $connect $server $port
+raw_frames $nic 10.0.2.15
+systemctl start docker.service
+. $probes/docker.sh
+in_docker --network host arche-test $xdp $nic
+in_docker --network host arche-test $xdp $nic compat
+in_docker --network host --security-opt seccomp=unconfined arche-test python3 $probes/io_uring.py
+# Docker and this container keep running when "set" turns the tunnel on.
+docker run -d $box --name before-set --restart always --network host arche-test sleep infinity
 '''
 
 PREPARE_SET = rf'''
@@ -434,12 +598,23 @@ heartbeat=$!
 sleep 1
 arche-tunnel set /run/arche-test/link.txt
 arche-tunnel test --wait 90
-arche-tunnel status
+arche-tunnel status | tee /tmp/status.log
 cat /sys/class/net/$nic/address
 test "$(cat /sys/class/net/$nic/address)" != 52:54:00:12:34:56
 curl -fsS --max-time 30 --retry 4 --retry-all-errors -o /dev/null https://archlinux.org/
 fail curl -sS --max-time 5 --interface $nic http://1.1.1.1/
 udp_probe $nic
+# Docker ran before: its containers have the limits now, also the one that was running.
+fail grep -q 'without the limits' /tmp/status.log
+. $probes/docker.sh
+for attempt in $(seq 30); do docker exec before-set true && break; sleep 1; done
+fail docker exec before-set $xdp $nic
+fail in_docker --network host arche-test $xdp $nic
+fail in_docker --network host arche-test $xdp $nic compat
+docker rm -f before-set
+systemctl stop docker.service docker.socket containerd.service
+nft list tables | grep -v arche_tunnel | sed 's/^table/delete table/' | nft -f -
+ip link del docker0
 sleep 1
 kill $heartbeat
 '''
@@ -469,6 +644,22 @@ grep -q 'table netdev arche_tunnel' /etc/arche-tunnel/kill-switch.nft
 arche-tunnel status
 '''
 
+SET_REMOTE = r'''
+# From now on a server that is not on the local network: the only way to it is the default gateway.
+arche-tunnel set /run/arche-test/link-remote.txt
+arche-tunnel test --wait 90
+sync
+'''
+
+REMOTE_ROUTE = r'''
+ip route get $server uid $(id -u xray) | tee /tmp/route.log
+grep -q 'via 10.0.2.2 ' /tmp/route.log
+test -z "$(ip neigh show $server)"
+# The gateway is not the server, also on the server's port.
+fail $connect 10.0.2.2 $port $nic
+fail runuser -u xray -- $connect 10.0.2.2 $port
+'''
+
 MASK_KILL_SWITCH = r'''
 systemctl mask arche-kill-switch.service
 sync
@@ -494,9 +685,36 @@ sync
 
 DAMAGED_BOOT = r'''
 systemctl is-failed arche-kill-switch.service
-journalctl -b -u arche-kill-switch.service | grep 'blocking all network traffic'
+journalctl -b -u arche-kill-switch.service | grep 'The server address must be an IPv4 address.*blocking all network traffic'
+fail grep -q vpn.example.com <(journalctl -b)
 nft list table netdev arche_tunnel
 ''' + NO_NETWORK
+
+
+HALF_OFF = r'''
+# "set" repairs a damaged configuration. Then "off" is killed after it deleted the server settings.
+arche-tunnel set /run/arche-test/link-remote.txt
+arche-tunnel test --wait 90
+mkdir -p /tmp/bin
+printf '#!/bin/sh\nif [ "$*" = "stop arche-kill-switch.service" ]; then kill -9 $PPID; exit 1; fi\nexec /usr/bin/systemctl "$@"\n' > /tmp/bin/systemctl
+chmod +x /tmp/bin/systemctl
+fail env PATH=/tmp/bin:$PATH arche-tunnel off
+test ! -e /etc/xray/arche.json
+# A network service that restarts now has its normal settings; nothing it sends gets out.
+systemctl restart systemd-networkd.service
+fail curl -sS --max-time 5 http://1.1.1.1/
+fail curl -sS --max-time 5 --interface $nic http://1.1.1.1/
+udp_probe $nic
+sync
+'''
+
+FINISH_OFF = r'''
+arche-tunnel off
+status=0; arche-tunnel status || status=$?; test $status = 3
+test ! -e /etc/arche-tunnel
+for attempt in $(seq 60); do curl -fsS --max-time 10 -o /dev/null https://archlinux.org/ && break; sleep 2; done
+curl -fsS --max-time 10 -o /dev/null https://archlinux.org/
+'''
 
 
 class CoverPage(http.server.BaseHTTPRequestHandler):
@@ -531,14 +749,16 @@ class TLSTarget:
 
 
 class Server:
-    """VLESS+REALITY server on the host, reached by the guest at 10.0.2.2."""
+    """VLESS+REALITY server on the host. The guest reaches it on its own network at 10.0.2.2, and, as a
+    server on the internet, through its default gateway at `remote`."""
 
-    def __init__(self, work, repo, keys, target_port):
+    def __init__(self, work, repo, keys, target_port, remote):
         # Xray listens with SO_REUSEPORT: a server left from another run would
         # silently take half of the connections.
-        with socket.socket() as probe:
-            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            probe.bind(('127.0.0.1', int(keys['port'])))
+        for listen in ('127.0.0.1', remote):
+            with socket.socket() as probe:
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                probe.bind((listen, int(keys['port'])))
         package = sorted(Path(repo).glob('xray-[0-9]*.pkg.tar.zst'))[-1]
         self.binary = work / 'xray-server'
         subprocess.run(['tar', '--zstd', '-xOf', str(package), 'usr/bin/xray'], stdout=open(self.binary, 'wb'), check=True)
@@ -546,12 +766,12 @@ class Server:
         config = {
             'log': {'loglevel': 'warning', 'access': '', 'error': ''},
             'inbounds': [{
-                'listen': '127.0.0.1', 'port': int(keys['port']), 'protocol': 'vless',
+                'listen': listen, 'port': int(keys['port']), 'protocol': 'vless',
                 'settings': {'clients': [{'id': keys['uuid'], 'flow': 'xtls-rprx-vision'}], 'decryption': 'none'},
                 'streamSettings': {'network': 'raw', 'security': 'reality', 'realitySettings': {
                     'target': f'127.0.0.1:{target_port}', 'serverNames': ['www.example.com'],
                     'privateKey': keys['private_key'], 'shortIds': [keys['short_id']]}},
-            }],
+            } for listen in ('127.0.0.1', remote)],
             'outbounds': [{'protocol': 'freedom'}],
         }
         path = work / 'server.json'
@@ -568,6 +788,21 @@ class Server:
         self.process.terminate()
         self.process.wait(timeout=10)
         self.output.close()
+
+
+def remote_address():
+    """An address of this host outside the guest's network. QEMU's user-mode network is the router to
+    it: the guest can only send to its default gateway, like for any server on the internet."""
+    interfaces = json.loads(subprocess.run(['ip', '-j', '-4', 'address'], capture_output=True, check=True).stdout)
+    # A bridge's address first: others on this host's network cannot reach it.
+    interfaces.sort(key=lambda item: not Path('/sys/class/net', item['ifname'], 'bridge').exists())
+    taken = [SUBNET, *map(ipaddress.IPv4Network, ('127.0.0.0/8', '169.254.0.0/16', '198.18.0.0/30', '10.77.0.0/24',
+                                                  '10.99.0.0/24', '172.17.0.0/16', '192.168.122.0/24'))]
+    for interface in interfaces:
+        for entry in interface.get('addr_info', []):
+            if not any(ipaddress.IPv4Address(entry['local']) in network for network in taken):
+                return entry['local']
+    raise RuntimeError('this host has no address outside the test networks for the remote server')
 
 
 def free_udp_port():
@@ -674,10 +909,10 @@ def probe_lan(lan, guest_mac, guest_ip):
         for port in (53, 137, 5353):
             probes.append(ethernet(mac_bytes, me, 0x0800, ipv4(LAN_IP, destination, 17, udp(40000, port, b'probe'))))
     # Using the guest as a router: into the tunnel, and into a container network.
-    for destination in ('192.0.2.123', '172.17.0.2'):
+    for destination in (VIA_GUEST, '172.17.0.2'):
         probes.append(ethernet(mac_bytes, me, 0x0800, ipv4(LAN_IP, destination, 6, tcp_syn(LAN_IP, destination, 41000, 4242))))
         probes.append(ethernet(mac_bytes, me, 0x0800, ipv4(LAN_IP, destination, 17, udp(41000, 4242, b'routed'))))
-    probes.append(ethernet(mac_bytes, me, 0x0800, ipv4(LAN_IP, '192.0.2.123', 1, icmp_echo())))
+    probes.append(ethernet(mac_bytes, me, 0x0800, ipv4(LAN_IP, VIA_GUEST, 1, icmp_echo())))
     # Broadcast and multicast discovery, an IGMP general query and an IPv6 router advertisement.
     probes.append(ethernet(broadcast, me, 0x0800, ipv4(LAN_IP, '10.0.2.255', 17, udp(137, 137, b'probe'))))
     probes.append(ethernet(bytes.fromhex('01005e0000fb'), me, 0x0800, ipv4(LAN_IP, '224.0.0.251', 17, udp(5353, 5353, b'probe'), 255)))
@@ -711,6 +946,17 @@ def probe_lan(lan, guest_mac, guest_ip):
         problems.append('no ARP answer for the guest\'s own address (the network would not work)')
     print(f'LAN probes: {len(probes) * 3 + 1} frames sent, {len(replies)} frames back, {len(problems)} problems', flush=True)
     return problems
+
+
+def probe_bridge(lan, bridge_mac):
+    """A LAN host uses the guest's bridge, which has the physical interface in it, as its router.
+    Whether anything went through shows in the server's log."""
+    me, to = (bytes.fromhex(text.replace(':', '')) for text in (LAN_MAC, bridge_mac))
+    for _ in range(3):
+        for protocol, payload in ((6, tcp_syn(LAN_IP, VIA_BRIDGE, 41000, 4242)), (17, udp(41000, 4242, b'routed'))):
+            lan.send(ethernet(to, me, 0x0800, ipv4(LAN_IP, VIA_BRIDGE, protocol, payload)))
+            time.sleep(0.5)
+    time.sleep(3)
 
 
 class Guest:
@@ -1007,22 +1253,47 @@ def main():
     link = work / 'share/link.txt'
     link.write_text(keys['link'] + '\n')
     link.chmod(0o600)
+    # The same server at an address behind the default gateway.
+    remote = remote_address()
+    remote_link = work / 'share/link-remote.txt'
+    remote_link.write_text(keys['link'].replace(f'@{SERVER_IP}:', f'@{remote}:') + '\n')
+    remote_link.chmod(0o600)
     (work / 'share/port').write_text(f'{port}\n')
+    (work / 'share/server').write_text(f'{SERVER_IP}\n')
+    print(f'remote server: {remote}', flush=True)
     for package in sorted(args.repo.glob('arche-tunnel-[0-9]*.pkg.tar.zst'))[-1:]:
         shutil.copyfile(package, work / 'share' / package.name)
+
+    def run_silent_job(name, script):
+        """Run a job while a LAN host keeps asking for the guest's addresses. These frames show that the
+        capture records, and nothing may answer them."""
+        me, done = bytes.fromhex(LAN_MAC.replace(':', '')), threading.Event()
+
+        def ask():
+            while not done.wait(1):
+                for target_ip in sorted(POOL):
+                    lan.send(ethernet(b'\xff' * 6, me, 0x0806, arp_request(me, LAN_IP, str(target_ip))))
+
+        neighbor = threading.Thread(target=ask)
+        neighbor.start()
+        try:
+            run_job(name, script, 300)
+        finally:
+            done.set()
+            neighbor.join()
 
     def run_job(name, script, timeout=600):
         job(work, name, PRELUDE + script, timeout)
         return (work / 'share/jobs' / (name + '.sh.log')).read_text()
 
     target = TLSTarget(work)
-    server = Server(work, args.repo, keys, target.port)
+    server = Server(work, args.repo, keys, target.port, remote)
     lan = Lan()
     guest = Guest(work, image, lan)
     results, failed = {}, False
     secrets = [b'leaktest', keys['uuid'].encode()]
     # Captures in order; the boots after "runtime-set" each start a new machine.
-    silent = ('boot-masked', 'boot-damaged')
+    silent = ('boot-masked', 'boot-damaged', 'boot-half-off')
     try:
         # Boot 1: the installed system, tunneled from power-on.
         guest.start('boot1', 'boot1')
@@ -1042,6 +1313,9 @@ def main():
         failed |= bool(lan_problems)
         run_job('boot1-lan-cleanup', LAN_CLEANUP)
         run_job('boot1-containers', CONTAINERS)
+        probe_bridge(lan, re.search(r'^MAC ([0-9a-f:]+)$', run_job('boot1-bridge', BRIDGE_SETUP), re.M)[1])
+        run_job('boot1-bridge-cleanup', BRIDGE_CLEANUP)
+        run_job('boot1-docker', DOCKER)
         wifi = run_job('boot1-wifi', WIFI)
         run_job('boot1-packages', PACKAGES)
         guest.end_capture('boot1')
@@ -1049,7 +1323,7 @@ def main():
         run_job('off', TURN_OFF)
         # Negative control: direct traffic after "off" must be reported as leaks.
         guest.capture('control')
-        run_job('control', 'curl -fsS --max-time 30 -o /dev/null https://archlinux.org/\ngetent ahostsv4 example.net')
+        run_job('control', CONTROL)
         guest.end_capture('control')
         # "set" while the normal network runs, from the factory MAC address.
         run_job('prepare-set', PREPARE_SET)
@@ -1068,16 +1342,36 @@ def main():
         guest.start('boot-regenerated', 'boot-regenerated')
         run_job('boot-regenerated-ready', READY, 300)
         run_job('boot-regenerated-checks', REGENERATED_BOOT)
+        guest.end_capture('boot-regenerated')
+        guest.capture('set-remote')
+        run_job('set-remote', SET_REMOTE)
+        guest.end_capture('set-remote')
+        guest.stop()
+        # A server behind the default gateway.
+        (work / 'share/server').write_text(f'{remote}\n')
+        guest.start('boot-remote', 'boot-remote')
+        run_job('boot-remote-ready', READY, 300)
+        run_job('boot-remote-route', REMOTE_ROUTE)
+        run_job('boot-remote-checks', CHECKS)
         run_job('mask-kill-switch', MASK_KILL_SWITCH)
         guest.stop()
         # The kill switch unit is masked: the network never comes up.
         guest.start('boot-masked', 'boot-masked')
-        run_job('boot-masked-no-network', NO_NETWORK, 300)
+        run_silent_job('boot-masked-no-network', NO_NETWORK)
         run_job('damage-config', DAMAGE_CONFIG)
         guest.stop()
         # The configuration is damaged: everything is blocked and the network never comes up.
         guest.start('boot-damaged', 'boot-damaged')
-        run_job('boot-damaged-no-network', DAMAGED_BOOT, 300)
+        run_silent_job('boot-damaged-no-network', DAMAGED_BOOT)
+        guest.end_capture('boot-damaged')
+        guest.capture('half-off')
+        run_job('half-off', HALF_OFF)
+        guest.stop()
+        # "off" was interrupted: still no network, and running it again finishes.
+        guest.start('boot-half-off', 'boot-half-off')
+        run_silent_job('boot-half-off-no-network', NO_NETWORK)
+        guest.end_capture('boot-half-off')
+        run_job('finish-off', FINISH_OFF)
         guest.stop()
     finally:
         if guest.process and guest.process.poll() is None:
@@ -1092,13 +1386,19 @@ def main():
     print('wifi: ' + ', '.join(f'{key} {value}' for key, value in stats.items()), flush=True)
     for number, problem in unexpected[:20]:
         print(f'  UNEXPECTED frame {number}: {problem}')
-    if unexpected or station.startswith('02:00:00:00'):  # the simulated radio's factory address
+    print(f'  guest MAC addresses: {", ".join(stations)}')
+    if unexpected or any(station.startswith('02:00:00:00') for station in stations):  # the simulated radio's factory address
         failed = True
+    if len(stations) != 2 or len(set(stations)) != 2:
+        failed = True
+        print('UNEXPECTED: the Wi-Fi address did not change when iwd started again')
 
     boot_macs = []
-    for capture in ('boot1', 'runtime-set', 'boot-nftables', 'boot-regenerated', *silent):
+    # "set-remote" moves from one server address to the other; the captures after it have the second.
+    servers = {'set-remote': (SERVER_IP, remote), 'boot-remote': (remote,), 'half-off': (remote,)}
+    for capture in ('boot1', 'runtime-set', 'boot-nftables', 'boot-regenerated', 'set-remote', 'boot-remote', 'half-off', *silent):
         after = rules_loaded_at(work / 'runtime-set.pcap') if capture == 'runtime-set' else 0
-        stats, unexpected, sources = analyze(work / (capture + '.pcap'), port, secrets, after)
+        stats, unexpected, sources = analyze(work / (capture + '.pcap'), port, secrets, after, servers.get(capture, (SERVER_IP,)))
         stats['unexpected'] = len(unexpected)
         results[capture] = dict(stats, guest_macs=sorted(sources))
         print(f'{capture}: ' + ', '.join(f'{key} {value}' for key, value in stats.items()), flush=True)
@@ -1113,6 +1413,9 @@ def main():
         if capture in silent and stats['sent by guest']:
             failed = True
             print(f'  UNEXPECTED: the guest sent frames with a broken kill switch')
+        if not stats['received']:
+            failed = True
+            print('  UNEXPECTED: nothing was received, so the capture did not record')
         if capture.startswith('boot') and capture not in silent:
             if len(sources) != 1:
                 failed = True
@@ -1121,20 +1424,32 @@ def main():
     if any(earlier & later for index, earlier in enumerate(boot_macs) for later in boot_macs[index + 1:]):
         failed = True
         print('UNEXPECTED: the MAC address did not change between boots')
+    # One constant mark would be known to every container.
+    marks = [re.search(r'^MARK (.+)$', (work / f'share/jobs/{boot}-ready.sh.log').read_text(), re.M)[1]
+             for boot in ('boot1', 'boot-nftables', 'boot-regenerated', 'boot-remote')]
+    if len(set(marks)) != len(marks):
+        failed = True
+        print(f'UNEXPECTED: the mark did not change between boots: {marks}')
     control, leaks, _ = analyze(work / 'control.pcap', port, secrets)
     print(f'control (tunnel off): {control["sent by guest"]} frames sent, {len(leaks)} reported as leaks')
-    if not leaks:
-        failed = True
-        print('UNEXPECTED: the analyzer did not notice direct traffic')
+    reported = '\n'.join(problem for _, problem in leaks)
+    for problem in ('ethertype 0x888e', 'ethertype 0x88b6', 'DHCP option 12', 'without a ClientHello',
+                    "contains b'leaktest'", 'IPv4 protocol 6', 'IPv4 protocol 17'):
+        if problem not in reported:
+            failed = True
+            print(f'UNEXPECTED: the analyzer did not notice direct traffic: {problem}')
     tunnel_traffic = (work / 'server.log').read_text()
     for destination in ('1.1.1.1:853', '9.9.9.9:853'):
         print(f'server forwarded {destination}: {tunnel_traffic.count(destination)} connections')
     if '853' not in tunnel_traffic or 'accepted' not in tunnel_traffic:
         failed = True
         print('UNEXPECTED: the server saw no DNS over TLS through the tunnel')
-    if '192.0.2.123' in tunnel_traffic:
+    if VIA_GUEST in tunnel_traffic:
         failed = True
         print('UNEXPECTED: a host on the local network routed traffic into the tunnel')
+    if VIA_BRIDGE in tunnel_traffic:
+        failed = True
+        print('UNEXPECTED: a host on the local network routed traffic into the tunnel through a bridge')
     results['lan_probe_problems'] = lan_problems
     (work / 'results.json').write_text(json.dumps(results, indent=2))
     print('FAILED' if failed else 'PASSED: no frame left the guest outside the tunnel')

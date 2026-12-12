@@ -436,3 +436,34 @@ for size in ((80, 25), (160, 50)):
     assert len(lines) == size[1] and 'enter select' in lines[-1] and '? help' in lines[-1], lines
     assert 'Installer language' in screen and 'rchinstall' not in screen and 'minimal, transparent' not in screen
 print('Status line, key line and wording passed at 80x25 and 160x50')
+
+import io
+from contextlib import redirect_stdout
+from archinstall.lib import log as arche_log
+from archinstall.lib.command import SysCommand
+from archinstall.lib.exceptions import SysCallError
+from archinstall.lib.menu import util as menu_util
+
+with TemporaryDirectory() as logs:
+    saved_path, saved_quiet = arche_log.logger.path, arche_log.logger.quiet
+    arche_log.logger.path = Path(logs)
+    try:
+        screen = io.StringIO()
+        with redirect_stdout(screen), patch.object(menu_util.time, 'sleep', lambda _: None):
+            assert menu_util.delayed_warning('Partitioning /dev/example in')
+            arche_log.logger.quiet = True
+            arche_log.info('Installing packages: base')
+            SysCommand(['/bin/sh', '-c', 'echo "(1/9) installing base"'], peek_output=True)
+            try:
+                SysCommand(['/bin/sh', '-c', 'echo "error: target not found: nothing"; exit 1'], peek_output=True)
+                raise AssertionError('the failing command did not raise')
+            except SysCallError:
+                pass
+        shown, logged = screen.getvalue(), arche_log.logger.path.read_text()
+        assert shown.startswith('Partitioning /dev/example in 5s, ctrl+c to cancel\n'), shown
+        assert '5...4' not in shown and '(1/9)' not in shown and 'Installing packages' not in shown, shown
+        assert 'error: target not found: nothing' in shown and str(arche_log.logger.path) in shown, shown
+        assert '(1/9) installing base' in logged and 'Installing packages: base' in logged, logged
+    finally:
+        arche_log.logger.path, arche_log.logger.quiet = saved_path, saved_quiet
+print('Quiet install output, failure tail and one-line pause passed')

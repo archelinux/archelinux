@@ -164,6 +164,74 @@ index 9b4b75d..5c7a872 100644
  
  		# deprecated: backwards compatibility
  		audio_config_args = args_config.get('audio_config', None)
+diff --git a/archinstall/lib/command.py b/archinstall/lib/command.py
+index 177febf..e532e12 100644
+--- a/archinstall/lib/command.py
++++ b/archinstall/lib/command.py
+@@ -281,19 +281,24 @@ class SysCommand:
+ 		if self.session:
+ 			return True
+ 
+-		with SysCommandWorker(
+-			self.cmd,
+-			peek_output=self.peek_output,
+-			environment_vars=self.environment_vars,
+-			remove_vt100_escape_codes_from_lines=self.remove_vt100_escape_codes_from_lines,
+-			working_directory=self.working_directory,
+-		) as session:
+-			self.session = session
+-
+-			while not self.session.ended:
+-				self.session.poll()
+-
+-		if self.peek_output:
++		quiet = bool(self.peek_output) and logger.quiet
++		try:
++			with SysCommandWorker(
++				self.cmd,
++				peek_output=self.peek_output and not quiet,
++				environment_vars=self.environment_vars,
++				remove_vt100_escape_codes_from_lines=self.remove_vt100_escape_codes_from_lines,
++				working_directory=self.working_directory,
++			) as session:
++				self.session = session
++
++				while not self.session.ended:
++					self.session.poll()
++		finally:
++			if quiet and self.session:
++				_quiet_output(self.cmd, self.session)
++
++		if self.peek_output and not quiet:
+ 			sys.stdout.write('\n')
+ 			sys.stdout.flush()
+ 
+@@ -369,6 +374,25 @@ def _cmd_output(output: str) -> None:
+ 	_append_log('cmd_output.txt', output)
+ 
+ 
++def _quiet_output(cmd: list[str], session: SysCommandWorker) -> None:
++	# Keep the output of a command in the install log instead of on screen,
++	# and show its last lines only when it failed.
++	text = session._trace_log.decode('utf-8', errors='replace')
++	lines = [line.split('\r')[-1].rstrip() for line in text.replace('\r\n', '\n').split('\n')]
++	lines = [line for line in lines if line]
++	_cmd_output(text)
++	try:
++		with logger.path.open('a') as f:
++			f.write(f'$ {" ".join(cmd)}\n')
++			f.writelines(f'  {line}\n' for line in lines)
++	except OSError:
++		pass
++
++	if session.exit_code not in (0, None):
++		sys.stdout.write('\n' + '\n'.join(lines[-15:]) + f'\n\nFull output: {logger.path}\n')
++		sys.stdout.flush()
++
++
+ def _append_log(file: str, content: str) -> None:
+ 	path = logger.directory / file
+ 
 diff --git a/archinstall/lib/configuration.py b/archinstall/lib/configuration.py
 index d554730..476e394 100644
 --- a/archinstall/lib/configuration.py
@@ -671,10 +739,19 @@ index f6b0b2b..2f69c52 100644
  			config_contents.append(entry)
  
 diff --git a/archinstall/lib/log.py b/archinstall/lib/log.py
-index 08e4844..92bd8f3 100644
+index 08e4844..014f78d 100644
 --- a/archinstall/lib/log.py
 +++ b/archinstall/lib/log.py
-@@ -126,6 +126,8 @@ def _stylize_output(
+@@ -15,6 +15,8 @@ class Logger:
+ 			path = Path('/var/log/archinstall')
+ 
+ 		self._path: Path = path
++		# While installing, informational lines and command output go to the log only.
++		self.quiet: bool = False
+ 
+ 	@property
+ 	def path(self) -> Path:
+@@ -126,6 +128,8 @@ def _stylize_output(
  	}
  
  	foreground = {key: f'3{colors[key]}' for key in colors}
@@ -682,6 +759,15 @@ index 08e4844..92bd8f3 100644
 +	foreground.update(red='91', yellow='93')
  	background = {key: f'4{colors[key]}' for key in colors}
  	code_list = []
+ 
+@@ -225,7 +229,7 @@ def log(
+ 
+ 	journal_log(text, level=level)
+ 
+-	if level != logging.DEBUG:
++	if level != logging.DEBUG and not (logger.quiet and level == logging.INFO):
+ 		print(text)
+ 
  
 diff --git a/archinstall/lib/menu/abstract_menu.py b/archinstall/lib/menu/abstract_menu.py
 index 7ad3b83..b6ad438 100644
@@ -696,6 +782,30 @@ index 7ad3b83..b6ad438 100644
  
  			# Return None to propagate the exception
  			return
+diff --git a/archinstall/lib/menu/util.py b/archinstall/lib/menu/util.py
+index 53d3485..69917e0 100644
+--- a/archinstall/lib/menu/util.py
++++ b/archinstall/lib/menu/util.py
+@@ -131,15 +131,12 @@ async def confirm_abort() -> bool:
+ 
+ 
+ def delayed_warning(message: str) -> bool:
+-	# Issue a final warning before we continue with something un-revertable.
+-	# We count down from 5 to 0.
+-	print(message, end='', flush=True)
++	# Issue a final warning before we continue with something un-revertable:
++	# one line, then a quiet five-second pause that ctrl+c interrupts.
++	print(f'{message.rstrip()} 5s, ctrl+c to cancel', flush=True)
+ 
+ 	try:
+-		countdown = '\n5...4...3...2...1\n'
+-		for c in countdown:
+-			print(c, end='', flush=True)
+-			time.sleep(0.25)
++		time.sleep(5)
+ 	except KeyboardInterrupt:
+ 		ret: bool = tui.run(confirm_abort)
+ 		if ret:
 diff --git a/archinstall/lib/models/bootloader.py b/archinstall/lib/models/bootloader.py
 index 70ced75..002d031 100644
 --- a/archinstall/lib/models/bootloader.py
@@ -859,14 +969,14 @@ index 36885db..c2d1ccc 100644
  	)
  	warn(text)
 diff --git a/archinstall/scripts/guided.py b/archinstall/scripts/guided.py
-index 8bceabe..4f70b27 100644
+index 8bceabe..6eb1d93 100644
 --- a/archinstall/scripts/guided.py
 +++ b/archinstall/scripts/guided.py
 @@ -2,6 +2,7 @@ import os
  import sys
  import time
  
-+from archinstall.arche import finish_message, install_banner, install_result, prepare_channel, prepare_target, profile_error, root_layout_error, setup_network, stage
++from archinstall.arche import finish_message, install_banner, install_result, prepare_channel, prepare_target, profile_error, root_layout_error, setup_network, stage, stage_text
  from archinstall.lib.applications.application_handler import ApplicationHandler
  from archinstall.lib.args import ArchConfig, ArchConfigHandler
  from archinstall.lib.authentication.authentication_handler import AuthenticationHandler
@@ -1018,7 +1128,7 @@ index 8bceabe..4f70b27 100644
  	arch_config_handler.config.write_debug()
  	arch_config_handler.config.save()
  
-@@ -239,12 +247,17 @@ def main(arch_config_handler: ArchConfigHandler | None = None) -> None:
+@@ -239,10 +247,19 @@ def main(arch_config_handler: ArchConfigHandler | None = None) -> None:
  		if aborted:
  			return main(arch_config_handler)
  
@@ -1028,14 +1138,17 @@ index 8bceabe..4f70b27 100644
  	if arch_config_handler.config.disk_config:
  		fs_handler = FilesystemHandler(arch_config_handler.config.disk_config)
  
- 		if not delayed_warning(tr('Starting device modifications in ')):
+-		if not delayed_warning(tr('Starting device modifications in ')):
++		if arch_config_handler.config.disk_config.config_type != DiskLayoutType.Pre_mount:
++			devices = ' '.join(str(mod.device_path) for mod in arch_config_handler.config.disk_config.device_modifications)
++			notice = stage_text('Partitioning', f'{devices} in')
++		else:
++			notice = stage_text('Installing', 'in')
++
++		if not delayed_warning(notice):
  			return main()
  
-+		if arch_config_handler.config.disk_config.config_type != DiskLayoutType.Pre_mount:
-+			stage('Partitioning', ' '.join(str(mod.device_path) for mod in arch_config_handler.config.disk_config.device_modifications))
  		fs_handler.perform_filesystem_operations()
- 
- 	perform_installation(
 diff --git a/archinstall/tui/components.py b/archinstall/tui/components.py
 index f8a86e1..a2b9612 100644
 --- a/archinstall/tui/components.py

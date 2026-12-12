@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 
+from archinstall.lib.log import logger
 from archinstall.lib.menu.helpers import Selection
 from archinstall.tui.menu_item import MenuItem, MenuItemGroup
 from archinstall.tui.result import ResultType
@@ -377,14 +378,21 @@ def install_banner(log_path):
     if sys.stdout.isatty():
         print('\033[2J\033[H', end='')
     rule = '\u2500' if sys.stdout.isatty() else '-'
+    # From here on, command output and informational lines go to the log file only.
+    logger.quiet = True
     print('\n'.join([_styled('97', 'archelinux') + _styled('90', '  /  ') + _styled('37', 'install'),
                      _styled('90', rule * (width - 1)),
                      _styled('90', 'log ') + _styled('37', str(log_path))]), flush=True)
 
 
+def stage_text(verb, detail=''):
+    """The text of a stage line: the action in bright white, then what it acts on."""
+    return '\n' + _styled('1;97', f'{verb:<12}') + ('  ' + _styled('37', detail) if detail else '')
+
+
 def stage(verb, detail=''):
     """One line for what the installation is doing now, like a build tool."""
-    print('\n' + _styled('1;97', f'{verb:<12}') + ('  ' + _styled('37', detail) if detail else ''), flush=True)
+    print(stage_text(verb, detail), flush=True)
 
 
 def install_result(elapsed):

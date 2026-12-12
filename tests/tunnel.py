@@ -382,6 +382,10 @@ installed.update({'/usr/lib/arche-tunnel/resolved.conf': 'resolved.conf', '/usr/
 assert {str(target) for target in tunnel.MANAGED_LINKS.values()} == set(installed)
 
 
+lock_directory = tempfile.TemporaryDirectory()
+tunnel.LOCK = Path(lock_directory.name) / 'lock'
+
+
 def run_cli(*argv, stdin=''):
     out, err = io.StringIO(), io.StringIO()
     with patch('sys.stdin', io.StringIO(stdin)), redirect_stdout(out), redirect_stderr(err):
@@ -530,7 +534,7 @@ with tempfile.TemporaryDirectory() as directory:
                 raise KeyboardInterrupt
             if command[:2] == ('systemctl', 'start'):
                 started.append(command[2])
-            return subprocess.CompletedProcess(command, 0)
+            return subprocess.CompletedProcess(command, 0, '')
 
         def load(text):
             global tables
@@ -556,7 +560,7 @@ with tempfile.TemporaryDirectory() as directory:
             assert run_cli('off')[0] == 0
             assert tables == 'none' and not tunnel.configured(Path('/')) and started == [
                 'systemd-networkd.service', 'systemd-resolved.service', 'systemd-timesyncd.service', 'NetworkManager.service'], (started, tables)
-    assert 8 < steps < 25, steps
+    assert 8 < steps < 30, steps
     # An interface that keeps the address it had with the tunnel stays down.
     assert run_cli('set', '--root', directory, '-', stdin=BASE)[0] == 0
     with patch.object(tunnel, 'require_root'), patch.object(tunnel, 'active', return_value=True), \
@@ -564,32 +568,39 @@ with tempfile.TemporaryDirectory() as directory:
             patch.object(tunnel, 'reset_interfaces', return_value=['eth7']), \
             patch.object(tunnel, 'MANAGED_LINKS', links), patch.object(tunnel, 'XRAY_CONFIG', live['XRAY_CONFIG']), \
             patch.object(tunnel, 'KILL_SWITCH', live['KILL_SWITCH']), patch.object(Path, 'write_text', return_value=2):
-        run.return_value.returncode = 0
+        run.return_value = subprocess.CompletedProcess([], 0, '')
         code, out, err = run_cli('off')
         assert code == 0 and 'eth7' in out and 'Restart the computer' in out
         assert not [args for args in run.call_args_list if args.args[:2] == ('systemctl', 'start')]
-    # A service that keeps running stops "set" and "off" while everything is blocked. One that does not exist,
-    # such as iwd on a computer without Wi-Fi, does not: the others are stopped all the same.
+        assert any(args.args[:3] == ('systemctl', 'mask', '--runtime') for args in run.call_args_list)
+    # systemctl stops nothing at all if one of several units does not exist, such as iwd on a computer without
+    # Wi-Fi: it is left out. When the services do not stop, everything stays blocked.
     for command in (('set', '-'), ('off',)):
-        for running in (True, False):
+        for failure in (0, 1):
             assert run_cli('set', '--root', directory, '-', stdin=BASE)[0] == 0
-            with patch.object(tunnel, 'require_root'), patch.object(tunnel, 'active', side_effect=lambda unit: running and unit == 'iwd.service'), \
+
+            def system(*command, **kwargs):
+                missing = command[:2] == ('systemctl', 'show') and command[-1] == 'iwd.service'
+                return subprocess.CompletedProcess(command, failure if command[:2] == ('systemctl', 'stop') else 0,
+                                                   'not-found\n' if missing else 'loaded\n')
+
+            with patch.object(tunnel, 'require_root'), patch.object(tunnel, 'active', return_value=False), \
                     patch.object(tunnel, 'enabled', return_value=False), patch.object(tunnel, 'load_rules') as load_rules, \
                     patch.object(tunnel, 'configure'), patch.object(tunnel, 'uids', return_value=(968, 976)), \
                     patch.object(tunnel, 'packet_mark', return_value=(7, 9)), patch.object(tunnel, 'apply_sysctls'), \
                     patch.object(tunnel, 'unlimited_containers', return_value=False), \
-                    patch.object(tunnel, 'run', side_effect=lambda *command, **kwargs: subprocess.CompletedProcess(
-                        command, 5 if command[-1] == 'iwd.service' else 0)) as run, \
+                    patch.object(tunnel, 'run', side_effect=system) as run, \
                     patch.object(tunnel, 'reset_interfaces', return_value=[]) as reset, \
                     patch.object(tunnel, 'MANAGED_LINKS', links), patch.object(tunnel, 'XRAY_CONFIG', live['XRAY_CONFIG']), \
                     patch.object(tunnel, 'KILL_SWITCH', live['KILL_SWITCH']), patch.object(Path, 'write_text', return_value=2):
                 code, out, err = run_cli(*command, stdin=BASE)
-            stopped = [args.args[2:] for args in run.call_args_list if args.args[:2] == ('systemctl', 'stop')]
-            assert all(len(units) == 1 for units in stopped), stopped
-            if running:
-                assert 'cannot stop iwd.service' in str(code) + err and not reset.called and load_rules.call_count == 1, (code, err)
+            stopped, = [args.args[2:] for args in run.call_args_list if args.args[:2] == ('systemctl', 'stop')]
+            assert 'systemd-networkd.service' in stopped and 'iwd.service' not in stopped, stopped
+            if failure:
+                assert 'Everything stays blocked' in str(code) + err and not reset.called and load_rules.call_count == 1, (code, err)
             else:
-                assert code == 0 and ('systemd-networkd.service',) in stopped and reset.called, (code, err, stopped)
+                assert not code and reset.called, (code, err)
+            assert run_cli('off', '--root', directory)[0] == 0
     extra.unlink()
     # A missing packaged file stops "set" before anything is written.
     (root / 'usr/lib/arche-tunnel/sysctl.conf').unlink()

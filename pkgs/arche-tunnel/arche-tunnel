@@ -14,6 +14,8 @@ process list and stay in shell history.
 """
 import argparse
 import base64
+import contextlib
+import fcntl
 import getpass
 import ipaddress
 import json
@@ -54,6 +56,7 @@ MANAGED_LINKS = {
     **{f'etc/systemd/system/{unit}.service.d/arche-tunnel.conf': SHARE / 'other-managers.conf' for unit in
        ('NetworkManager', 'dhcpcd', 'dhcpcd@', 'connman', 'wpa_supplicant', 'wpa_supplicant@', 'dhclient')},
 }
+LOCK = Path('/run/arche-tunnel.lock')
 NETWORK_SERVICES = ('systemd-networkd.service', 'systemd-resolved.service', 'systemd-timesyncd.service', 'iwd.service')
 CONTAINER_SERVICES = ('containerd.service', 'docker.service')
 OTHER_MANAGERS = ('NetworkManager.service', 'dhcpcd.service', 'connman.service', 'wpa_supplicant.service', 'dhclient.service')
@@ -479,11 +482,28 @@ def enabled(unit):
     return subprocess.run(['systemctl', 'is-enabled', '--quiet', unit], check=False).returncode == 0
 
 
+def installed(unit):
+    state = run('systemctl', 'show', '--property=LoadState', '--value', unit, check=False, quiet=True)
+    return state.stdout.strip() != 'not-found'
+
+
 def stop(*units):
-    """One at a time: when one of several units does not exist, systemctl leaves all of them running."""
-    for unit in units:
-        if run('systemctl', 'stop', unit, check=False, quiet=True).returncode and active(unit):
-            raise SystemExit(f'arche-tunnel: cannot stop {unit}. Everything stays blocked; run the same command again.')
+    """Without the ones that are not installed: if one of several units does not exist, systemctl stops none of them."""
+    units = [unit for unit in units if installed(unit) or active(unit)]
+    if run('systemctl', 'stop', *units, check=False, quiet=True).returncode:
+        raise SystemExit('arche-tunnel: cannot stop the network services. Everything stays blocked; run the same command again.')
+
+
+@contextlib.contextmanager
+def lock():
+    """Held by "off" while the configuration goes away. The sockets of systemd-networkd can start it at any moment, and
+    with it the kill switch unit, which would take a half-removed configuration for a damaged one."""
+    descriptor = os.open(LOCK, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(descriptor)
 
 
 def nft_check(text):
@@ -631,8 +651,7 @@ def command_set(args):
     apply_sysctls(root)
     was_running = {unit: active(unit) for unit in NETWORK_SERVICES}
     others = [unit for unit in OTHER_MANAGERS if active(unit)]
-    # networkd last: its sockets would start it again while the others stop.
-    stop('arche-tunnel.service', *others, *reversed(NETWORK_SERVICES))
+    stop('arche-tunnel.service', *NETWORK_SERVICES, *others)
     reset_interfaces()
     run('systemctl', 'daemon-reload')
     # Containers get the limits in containers.conf from the service that starts them.
@@ -736,6 +755,11 @@ def command_apply(args):
     a package upgrade it updates the files, and the live rules and
     sysctls when the rules are loaded."""
     require_root()
+    with lock() if args.boot else contextlib.nullcontext():
+        return apply(args)
+
+
+def apply(args):
     root = Path('/')
     if not configured(root):
         return 0
@@ -790,16 +814,8 @@ def command_removal_check(args):
     return 0
 
 
-def command_off(args):
-    root = Path(args.root)
-    offline = args.offline or root != Path('/')
-    if root == Path('/'):
-        require_root()
-    if offline:
-        unconfigure(root)
-        forget(root)
-        print('Tunnel removed. Normal networking starts at the next boot.')
-        return
+def turn_off(root):
+    """Remove the configuration and the rules; returns the services to start and the interfaces that must stay down."""
     # Can be interrupted anywhere and run again. Until the rules are deleted,
     # nothing passes at all, not even DHCP: a network service that restarts
     # half-way would already use its normal settings, with the host name. An
@@ -814,13 +830,15 @@ def command_off(args):
                          'run "arche-tunnel off" again when the disk can be written.')
     run('systemctl', 'daemon-reload', check=False)
     # They start again below, after the tables are gone, with the normal configuration.
-    stop('arche-tunnel.service', *reversed(NETWORK_SERVICES), 'arche-kill-switch.service')
+    stop('arche-tunnel.service', *NETWORK_SERVICES, 'arche-kill-switch.service')
     # Nothing may link the time with the tunnel to the host name that DHCP sends
     # next: no address, and no connection that would try to go on directly.
     # networkd leaves netdevs it created when their file is gone.
     run('ip', 'link', 'delete', TUN, check=False, quiet=True)
     run('ss', '--kill', '--tcp', '--udp', 'not', 'dst', '127.0.0.0/8', check=False, quiet=True)
     kept = reset_interfaces(factory=True)
+    if kept:  # nothing may bring them up before the computer restarts
+        run('systemctl', 'mask', '--runtime', '--now', 'systemd-networkd.service', 'iwd.service', *OTHER_MANAGERS, check=False, quiet=True)
     forget(root)
     load_rules(''.join(f'table {family} {TABLE}\ndelete table {family} {TABLE}\n' for family in FAMILIES))
     for key in ('all', 'default'):
@@ -829,6 +847,21 @@ def command_off(args):
                 Path('/proc/sys/net', name).write_text('0\n')
             except OSError:
                 pass  # no IPv6 in this kernel
+    return start, kept
+
+
+def command_off(args):
+    root = Path(args.root)
+    offline = args.offline or root != Path('/')
+    if root == Path('/'):
+        require_root()
+    if offline:
+        unconfigure(root)
+        forget(root)
+        print('Tunnel removed. Normal networking starts at the next boot.')
+        return
+    with lock():
+        start, kept = turn_off(root)
     if kept:
         print(f'Tunnel off. {", ".join(kept)} could not change the MAC address used with the tunnel, so the network '
               'stays down. Restart the computer.')

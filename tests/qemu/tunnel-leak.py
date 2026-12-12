@@ -583,7 +583,10 @@ mv /usr/lib/systemd/system/iwd.service /root/iwd.service
 systemctl daemon-reload
 # A file that arche-tunnel did not create does not stop it.
 echo mine > /etc/arche-tunnel/notes.txt
+# Asking networkd anything starts it, through its sockets, also while "off" runs.
+while sleep 0.1; do networkctl status --no-pager >/dev/null 2>&1; done & poke=$!
 arche-tunnel off
+kill $poke
 test "$(cat /etc/arche-tunnel/notes.txt)" = mine
 rm -r /etc/arche-tunnel
 status=0; arche-tunnel status || status=$?; test $status = 3
@@ -643,7 +646,9 @@ for number in itertools.count():
 PY
 heartbeat=$!
 sleep 1
+while sleep 0.1; do networkctl status --no-pager >/dev/null 2>&1; done & poke=$!
 arche-tunnel set /run/arche-test/link.txt
+kill $poke
 arche-tunnel test --wait 90
 arche-tunnel status | tee /tmp/status.log
 cat /sys/class/net/$nic/address

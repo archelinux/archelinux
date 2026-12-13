@@ -118,9 +118,18 @@ partition_unattended() {
   EFI_PARTITION=$(lsblk -nrpo NAME,PARTN "$DISK" | awk '$2 == 1 {print $1}')
   ROOT_PARTITION=$(lsblk -nrpo NAME,PARTN "$DISK" | awk '$2 == 2 {print $1}')
 }
+# This path does not set up a tunnel. Without this check, the new system would silently have none.
+refuse_tunnel() {
+  local status=0
+  command -v arche-tunnel >/dev/null || return 0
+  arche-tunnel status >/dev/null || status=$?
+  (( status == 3 )) || fail 'This live system has a tunnel, and --unattended would install a system without one. Run arche-install without --unattended, or restart the computer to install without a tunnel.'  # 3: not configured
+}
+
 main() {
   parse_options "$@"
   (( EUID == 0 )) || fail 'Run as root from the Arche live ISO.'
+  refuse_tunnel
   for repository in core extra; do
     [[ -n $(pacman-conf --repo "$repository" Server) ]] || fail "No servers configured for $repository; enable a mirror before installing."
   done

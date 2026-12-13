@@ -1183,7 +1183,7 @@ index eb54671..c43b0de 100644
  
  		self._verify_unique_profile_names(profiles)
 diff --git a/archinstall/main.py b/archinstall/main.py
-index 36885db..c2d1ccc 100644
+index 36885db..b0a943b 100644
 --- a/archinstall/main.py
 +++ b/archinstall/main.py
 @@ -49,11 +49,11 @@ def _check_online(wifi_handler: WifiHandler | None = None) -> bool:
@@ -1200,16 +1200,22 @@ index 36885db..c2d1ccc 100644
  		if 'could not resolve host' in str(e).lower():
  			error('Most likely due to a missing network connection or DNS issue.')
  
-@@ -133,7 +133,7 @@ def run() -> int:
+@@ -133,7 +133,13 @@ def run() -> int:
  		return 0
  
  	if os.getuid() != 0:
 -		print(tr('Archinstall requires root privileges to run. See --help for more.'))
 +		print('Run arche-install as root.')
++		return 1
++
++	from archinstall.arche import tunnel_refusal
++
++	if refusal := tunnel_refusal(script, arch_config_handler.args.silent):
++		print(refusal)
  		return 1
  
  	translation_handler.save_console_font()
-@@ -179,11 +179,11 @@ def _error_message(exc: Exception) -> None:
+@@ -179,11 +185,11 @@ def _error_message(exc: Exception) -> None:
  
  	text = textwrap.dedent(
  		"""\
@@ -1406,7 +1412,7 @@ index 8bceabe..a67bbb7 100644
  
  		fs_handler.perform_filesystem_operations()
 diff --git a/archinstall/tui/components.py b/archinstall/tui/components.py
-index f8a86e1..1a37170 100644
+index f8a86e1..39d10ab 100644
 --- a/archinstall/tui/components.py
 +++ b/archinstall/tui/components.py
 @@ -2,19 +2,28 @@ import sys

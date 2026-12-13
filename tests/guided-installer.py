@@ -664,6 +664,26 @@ arche.TUNNEL['direct'] = True
 with patch('archinstall.arche.subprocess.run') as run, patch('archinstall.arche.Input', FakeInput):
     asyncio.run(arche.select_tunnel(summary))
 arche.TUNNEL['direct'] = False
+# Installing without questions never loses the tunnel of the live system.
+with patch('archinstall.arche.shutil.which', return_value='/usr/bin/arche-tunnel'), patch('archinstall.arche.subprocess.run') as run:
+    for code, script, silent, stored, refused in (
+            (3, 'minimal', True, {}, None), (3, 'guided', True, {}, None), (0, 'guided', True, {'summary': summary}, None),
+            (1, 'guided', True, {'summary': summary}, None), (0, 'minimal', False, {'summary': summary}, 'without one'),
+            (0, 'only_hd', True, {'summary': summary}, 'without one'), (2, 'guided', True, {'summary': None}, 'damaged'),
+            (2, 'guided', False, {'summary': None}, None), (2, 'guided', True, {'summary': summary, 'direct': True}, 'NOT on')):
+        run.return_value = subprocess.CompletedProcess([], code, '', '')
+        with patch.dict(arche.TUNNEL, stored):
+            refusal = arche.tunnel_refusal(script, silent)
+        assert refused in refusal if refused else refusal is None, (code, script, silent, refusal)
+with patch('archinstall.arche.shutil.which', return_value=None):
+    assert arche.tunnel_refusal('minimal', True) is None
+# main.py asks before it does anything else.
+import archinstall.main as installer_main
+with patch('sys.argv', ['archinstall', '--script', 'minimal']), patch('os.getuid', return_value=0), \
+        patch('archinstall.arche.tunnel_refusal', return_value='refused') as refusal, \
+        patch.object(installer_main, '_check_online') as online, redirect_stdout(io.StringIO()) as output:
+    assert installer_main.run() == 1 and output.getvalue() == 'refused\n' and not online.called
+    refusal.assert_called_once_with('minimal', False)
 # Skipping keeps the previous choice and runs nothing.
 inputs[:] = [None, '']
 with patch('archinstall.arche.subprocess.run') as run, patch('archinstall.arche.Input', FakeInput):

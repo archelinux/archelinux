@@ -700,12 +700,17 @@ def command_set(args):
         print(f'Tunnel configured for {summary(server)}. It starts with the kill switch at the next boot.')
         return
     with lock():
-        configure(root, server)
         # The kill switch goes first, before anything else changes. It starts
         # without DHCP, ARP and EAPOL: network services still running with their old
         # settings could renew a lease with the host name, and nothing should tie
         # the old address to the new one.
-        load_rules(kill_switch(server, *uids(root), packet_mark(root), local=False))
+        try:
+            configure(root, server)
+            load_rules(kill_switch(server, *uids(root), packet_mark(root), local=False))
+        except (OSError, SystemExit) as error:
+            if kill_switch_state(None):
+                raise
+            raise SystemExit(f'{error}\nThe tunnel is NOT on. Traffic goes out directly.')
         apply_sysctls(root)
         sockets, services = units_to_start()
         others = running_managers()

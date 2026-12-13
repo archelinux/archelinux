@@ -792,6 +792,14 @@ for carrier, ipv6, code, lines in (('1\n', None, 0, ('Xray is running (xray0, ar
             patch.object(Path, 'read_text', return_value=''):
         result, out, err = run_cli('status')
         assert result == code and all(line in out for line in lines), (result, out)
+# "set" that fails before the rules load changes nothing about the connection, and says so.
+for loaded_before in (False, True):
+    with patch.object(tunnel, 'require_root'), patch.object(tunnel, 'configure'), patch.object(tunnel, 'uids', return_value=(968, 976)), \
+            patch.object(tunnel, 'packet_mark', return_value=(7, 9)), patch.object(tunnel, 'run') as run, \
+            patch.object(tunnel, 'load_rules', side_effect=SystemExit('arche-tunnel: the kill switch did not load:\nError')), \
+            patch.object(tunnel, 'kill_switch_state', return_value=loaded_before):
+        code, out, err = run_cli('set', '-', stdin=BASE)
+        assert 'did not load' in code and ('The tunnel is NOT on. Traffic goes out directly.' in code) == (not loaded_before) and not run.called
 
 print('Tunnel share links, configuration, kill switch and units passed')
 sys.exit(0)

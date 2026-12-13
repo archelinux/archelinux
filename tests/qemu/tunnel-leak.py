@@ -542,9 +542,10 @@ sed 's/^\[General\]$/&\nControlPortOverNL80211=false/' /usr/lib/arche-tunnel/iwd
 mount --bind /run/iwd-test /usr/lib/arche-tunnel/iwd
 # Also when a program set an address before iwd starts.
 systemctl stop iwd.service
-for device in $(ls -d /sys/class/net/*/phy80211 | cut -d/ -f5); do
-  ip link set $device down; ip link set $device address 02:aa:bb:cc:dd:0f
-done
+for attempt in $(seq 20); do [ -e /sys/class/net/$wlan ] || break; sleep 0.5; done  # iwd takes its interface with it
+[ -e /sys/class/net/$wlan ] || iw phy $(ls /sys/class/ieee80211) interface add $wlan type managed
+ip link set $wlan down
+ip link set $wlan address 02:aa:bb:cc:dd:0f
 systemctl start iwd.service
 for attempt in $(seq 60); do
   wlan=$(ip -br -4 addr | awk '$3 ~ /^10\.77\.0\./ {print $1}')
@@ -552,6 +553,7 @@ for attempt in $(seq 60); do
 done
 test -n "$wlan"
 echo "STATION $(cat /sys/class/net/$wlan/address)"
+test "$(cat /sys/class/net/$wlan/address)" != 02:aa:bb:cc:dd:0f
 cat /tmp/ap.leases
 sleep 3
 kill $sniffer

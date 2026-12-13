@@ -254,6 +254,12 @@ TUNNEL_ON_HEADER = """The tunnel is on. Leave the field empty to keep it, or ent
 with REALITY and an IPv4 address for another server.
 
 To install without a tunnel, restart the computer."""
+TUNNEL_DIRECT_HEADER = """The tunnel is NOT on: this live system uses the network directly. The new
+system gets the tunnel. Enter a vless:// link to try again, or leave the field
+empty to go on like this.
+
+To install without a tunnel, restart the computer."""
+TUNNEL_DIRECT = 'The tunnel is NOT on. Traffic goes out directly.'
 TUNNEL_FILES = [str(TUNNEL_CONFIG), '/etc/arche-tunnel/kill-switch.nft', '/etc/systemd/network/']
 
 
@@ -265,12 +271,18 @@ def tunnel_error(result):
     return result.stderr.strip().removeprefix('arche-tunnel: ')
 
 
+def goes_direct(status):
+    """Whether the rules that are loaded let traffic go around the tunnel, from "arche-tunnel status"."""
+    return not status.stdout.startswith(('Kill switch: ACTIVE', 'Kill switch: BLOCKING EVERYTHING'))
+
+
 def live_tunnel():
     """The tunnel that the live system already uses. Turned on in the shell before the first connection, it
     keeps the whole installation off the local network; the new system gets the same one."""
     status = tunnel_command('status') if TUNNEL_CONFIG.exists() else None
     server = re.search(r'^Server: +(.+)$', status.stdout, re.M) if status else None
-    return {'link': None, 'summary': server and server[1], 'connected': bool(server) and status.returncode == 0}
+    return {'link': None, 'summary': server and server[1], 'connected': bool(server) and status.returncode == 0,
+            'direct': bool(server) and goes_direct(status)}
 
 
 TUNNEL = live_tunnel()
@@ -287,8 +299,12 @@ def check_tunnel_link(link):
 def start_live_tunnel(link):
     """Turn on the kill switch and the tunnel in the live system; returns what went wrong."""
     started = tunnel_command('set', '-', link=link)
+    # It can fail before its rules are loaded.
+    TUNNEL['direct'] = goes_direct(tunnel_command('status'))
     if started.returncode:
-        return 'The tunnel did not start. ' + tunnel_error(started)
+        problem = 'The tunnel did not start. ' + tunnel_error(started)
+        state = TUNNEL_DIRECT if TUNNEL['direct'] else 'Nothing leaves this system outside the tunnel.'
+        return problem if state in problem else f'{problem}\n{state}'
     if tunnel_command('test', '--wait', '45').returncode:
         return ('No connection through the tunnel. Everything else stays blocked.\n'
                 'Check the server and enter the link again, or restart the computer to install without a tunnel.')
@@ -296,12 +312,14 @@ def start_live_tunnel(link):
 
 
 async def select_tunnel(preset):
-    result = await Input(header=TUNNEL_ON_HEADER if TUNNEL['summary'] else TUNNEL_HEADER, placeholder='vless://', password=True, allow_skip=True,
+    header = TUNNEL_HEADER if not TUNNEL['summary'] else TUNNEL_DIRECT_HEADER if TUNNEL['direct'] else TUNNEL_ON_HEADER
+    result = await Input(header=header, placeholder='vless://', password=True, allow_skip=True,
                          validator_callback=check_tunnel_link).show()
     link = result.get_value().strip() if result.type_ == ResultType.Selection and result.has_data() else ''
     if not link:
         return preset
-    # From here the live system is behind the kill switch, whether or not the tunnel connects.
+    # From here the live system is behind the kill switch, whether or not the tunnel connects; only if the rules
+    # could not be loaded, it is not.
     TUNNEL.update(link=link, summary=tunnel_command('check', '-', link=link).stdout.strip(), connected=False)
     outcome = await Loading(header='Starting the tunnel', data_callback=lambda: {'problem': start_live_tunnel(link)}).show()
     problem = outcome.get_value()['problem']
@@ -315,7 +333,8 @@ def preview_tunnel(item):
     """The inspector next to the main menu, in the form the other settings have."""
     if not TUNNEL['summary']:
         return 'value\noff'
-    state = 'on' if TUNNEL['connected'] else 'no connection, everything is blocked'
+    state = ('on' if TUNNEL['connected'] else 'NOT on here, traffic goes out directly' if TUNNEL['direct'] else
+             'no connection, everything is blocked')
     return '\n\n'.join([f'value\n{state}\n{TUNNEL["summary"].split()[0]}', 'files\n' + '\n'.join(TUNNEL_FILES),
                         'packages\narche-tunnel\nxray', 'services\narche-kill-switch\narche-tunnel'])
 
@@ -326,7 +345,8 @@ def tunnel_summary(config):
     from archinstall.lib.models.network import NicType
 
     manual = config.network_config and config.network_config.type == NicType.MANUAL
-    return f'Tunnel: {TUNNEL["summary"]}' + ('. Wired and Wi-Fi use DHCP, not the manual addresses.' if manual else '')
+    direct = '. NOT on in this live system: traffic goes out directly' if TUNNEL['direct'] else ''
+    return f'Tunnel: {TUNNEL["summary"]}{direct}' + ('. Wired and Wi-Fi use DHCP, not the manual addresses.' if manual else '')
 
 
 def normalize_tools(tools):

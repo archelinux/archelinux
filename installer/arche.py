@@ -297,7 +297,7 @@ def tunnel_refusal(script, silent):
         return None
     if script != 'guided':
         return (f'This live system has a tunnel, and the "{script}" script would install a system without one.\n'
-                'Run arche-install without --script, or restart the computer to install without a tunnel.')
+                'Run arche-install without this script, or restart the computer to install without a tunnel.')
     if silent and (not TUNNEL['summary'] or status.stdout.startswith('Kill switch: BLOCKING EVERYTHING')):
         return ('The tunnel configuration of this live system is damaged, so the new system would have no tunnel.\n'
                 'Run "arche-tunnel set" again, or restart the computer to install without a tunnel.')
@@ -321,7 +321,7 @@ def start_live_tunnel(link):
     # It can fail before its rules are loaded.
     TUNNEL['direct'] = goes_direct(tunnel_command('status'))
     if started.returncode:
-        problem = 'The tunnel did not start. ' + tunnel_error(started)
+        problem = 'The tunnel did not start: ' + tunnel_error(started)
         state = TUNNEL_DIRECT if TUNNEL['direct'] else 'Nothing leaves this system outside the tunnel.'
         return problem if state in problem else f'{problem}\n{state}'
     if tunnel_command('test', '--wait', '45').returncode:

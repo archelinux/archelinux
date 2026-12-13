@@ -641,11 +641,11 @@ assert notices[0].startswith('No connection through the tunnel.') and 'no connec
 # "set" fails: what the installer says about the connection comes from the rules that are loaded.
 for error, rules, said in (
         ('arche-tunnel: the kill switch did not load:\nError\nThe tunnel is NOT on. Traffic goes out directly.\n', 'Kill switch: NOT ACTIVE.',
-         'The tunnel did not start. the kill switch did not load:\nError\nThe tunnel is NOT on. Traffic goes out directly.'),
+         'The tunnel did not start: the kill switch did not load:\nError\nThe tunnel is NOT on. Traffic goes out directly.'),
         ('arche-tunnel: the generated kill switch does not load:\nError\n', 'Kill switch: OFF.',
-         'The tunnel did not start. the generated kill switch does not load:\nError\nThe tunnel is NOT on. Traffic goes out directly.'),
+         'The tunnel did not start: the generated kill switch does not load:\nError\nThe tunnel is NOT on. Traffic goes out directly.'),
         ('arche-tunnel: cannot stop it.\n', 'Kill switch: ACTIVE.',
-         'The tunnel did not start. cannot stop it.\nNothing leaves this system outside the tunnel.')):
+         'The tunnel did not start: cannot stop it.\nNothing leaves this system outside the tunnel.')):
     inputs[:] = [link]
     notices.clear()
     arche.TUNNEL.update(link=None, summary=None, connected=False, direct=False)

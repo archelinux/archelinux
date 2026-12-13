@@ -4,7 +4,9 @@ The USB boots Linux LTS with networking firmware and starts the installer. Conne
 
 **What's new: the tunnel.** The installer has an optional **Tunnel** step. Enter a `vless://` link for your own Xray server (REALITY over TCP, IPv4 address) and the new system sends everything through that server from its first boot. A kill switch blocks all other traffic, also when the tunnel is down. Network cards get random MAC addresses, and the host name is not sent. Leave the step empty for a normal connection. On an installed system, run `sudo pacman -S arche-tunnel`, then `sudo arche-tunnel set`.
 
-**Before you rely on the tunnel.** The live USB uses the network directly until you enter the link. To avoid that, turn the tunnel on before you connect. The network can still see that you use one server, when, and how much. Printers and other devices on your local network are out of reach while the tunnel is on, and Wi-Fi is joined with `iwctl` on every desktop. Wi-Fi was tested with simulated hardware only. Read [what it can't hide](https://github.com/archelinux/archelinux/blob/main/docs/tunnel.md#what-it-cant-hide) first.
+**Thanks to [dante-marshal](https://github.com/dante-marshal)**, who [asked for the tunnel](https://github.com/archelinux/archelinux/issues/25). Their request makes archelinux safer for everyone on a restricted or monitored network.
+
+**Before you rely on the tunnel.** The live USB uses the network directly until you enter the link. To avoid that, turn the tunnel on before you connect. The network can still see that you use one server, when, and how much. Printers and other devices on your local network are out of reach while the tunnel is on, and Wi-Fi is joined with `iwctl` on every desktop. Read [what it can't hide](https://github.com/archelinux/archelinux/blob/main/docs/tunnel.md#what-it-cant-hide) first.
 
 **Desktops.** **Profile** offers every desktop Arch's installer offers. Sway is selected by default and comes with the archelinux keys, bar and login screen. Other desktops install exactly as stock Arch would, with their own login screen and configuration.
 

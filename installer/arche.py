@@ -290,12 +290,15 @@ TUNNEL = live_tunnel()
 
 def tunnel_refusal(script, silent):
     """Why an installation without questions would lose the tunnel of the live system, or use the network without it."""
-    if not shutil.which('arche-tunnel') or tunnel_command('status').returncode == 3:  # no tunnel is configured
+    if not shutil.which('arche-tunnel'):
+        return None
+    status = tunnel_command('status')
+    if status.returncode == 3:  # no tunnel is configured
         return None
     if script != 'guided':
         return (f'This live system has a tunnel, and the "{script}" script would install a system without one.\n'
                 'Run arche-install without --script, or restart the computer to install without a tunnel.')
-    if silent and not TUNNEL['summary']:
+    if silent and (not TUNNEL['summary'] or status.stdout.startswith('Kill switch: BLOCKING EVERYTHING')):
         return ('The tunnel configuration of this live system is damaged, so the new system would have no tunnel.\n'
                 'Run "arche-tunnel set" again, or restart the computer to install without a tunnel.')
     if silent and TUNNEL['direct']:

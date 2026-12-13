@@ -667,11 +667,12 @@ arche.TUNNEL['direct'] = False
 # Installing without questions never loses the tunnel of the live system.
 with patch('archinstall.arche.shutil.which', return_value='/usr/bin/arche-tunnel'), patch('archinstall.arche.subprocess.run') as run:
     for code, script, silent, stored, refused in (
-            (3, 'minimal', True, {}, None), (3, 'guided', True, {}, None), (0, 'guided', True, {'summary': summary}, None),
+            ('BLOCKING EVERYTHING', 'guided', True, {'summary': summary}, 'damaged'), (3, 'minimal', True, {}, None), (3, 'guided', True, {}, None), (0, 'guided', True, {'summary': summary}, None),
             (1, 'guided', True, {'summary': summary}, None), (0, 'minimal', False, {'summary': summary}, 'without one'),
             (0, 'only_hd', True, {'summary': summary}, 'without one'), (2, 'guided', True, {'summary': None}, 'damaged'),
             (2, 'guided', False, {'summary': None}, None), (2, 'guided', True, {'summary': summary, 'direct': True}, 'NOT on')):
-        run.return_value = subprocess.CompletedProcess([], code, '', '')
+        blocked = code == 'BLOCKING EVERYTHING'
+        run.return_value = subprocess.CompletedProcess([], 2 if blocked else code, f'Kill switch: {code}. ' if blocked else '', '')
         with patch.dict(arche.TUNNEL, stored):
             refusal = arche.tunnel_refusal(script, silent)
         assert refused in refusal if refused else refusal is None, (code, script, silent, refusal)

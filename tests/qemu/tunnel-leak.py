@@ -780,6 +780,35 @@ for attempt in $(seq 60); do curl -fsS --max-time 10 -o /dev/null https://archli
 curl -fsS --max-time 10 -o /dev/null https://archlinux.org/
 '''
 
+LOAD = r'''
+# A computer in use: programs look up names and ask for the state of the network all the time, which starts
+# systemd-resolved and systemd-networkd again through their sockets and D-Bus while "set" and "off" stop them.
+sockets() { systemctl list-units --plain --no-legend --state=active 'systemd-networkd*.socket' 'systemd-resolved*.socket' | awk '{print $1}' | sort; }
+systemctl is-active iwd.service
+sockets > /tmp/sockets.before
+test "$(wc -l < /tmp/sockets.before)" -ge 2
+while sleep 1; do getent ahostsv4 load-$RANDOM.example.org >/dev/null 2>&1; done & lookups=$!
+while sleep 2; do networkctl status --no-pager >/dev/null 2>&1; done & queries=$!
+for round in $(seq 8); do
+  arche-tunnel set /run/arche-test/link-remote.txt
+  arche-tunnel status
+  systemctl is-active iwd.service systemd-timesyncd.service
+  arche-tunnel test --wait 60
+  sockets | diff /tmp/sockets.before -
+  sleep $((RANDOM % 3)).$((RANDOM % 10))  # not always at the same point of the loops
+  arche-tunnel off
+  status=0; arche-tunnel status || status=$?; test $status = 3
+  for attempt in $(seq 30); do curl -fsS --max-time 10 -o /dev/null https://archlinux.org/ && break; sleep 1; done
+  curl -fsS --max-time 10 -o /dev/null https://archlinux.org/
+  sockets | diff /tmp/sockets.before -
+done
+# "off" again and again, until systemd refuses to start the services that often.
+for round in $(seq 6); do arche-tunnel off; done
+kill $lookups $queries
+for attempt in $(seq 30); do curl -fsS --max-time 10 -o /dev/null https://archlinux.org/ && break; sleep 1; done
+curl -fsS --max-time 10 -o /dev/null https://archlinux.org/
+'''
+
 WIFI_OFF = r'''
 # "off" while Wi-Fi is connected: the access point must not see the host name from the address of the tunnel session.
 arche-tunnel set /run/arche-test/link-remote.txt
@@ -1488,6 +1517,7 @@ def main():
         run_silent_job('boot-half-off-no-network', NO_NETWORK)
         guest.end_capture('boot-half-off')
         run_job('finish-off', FINISH_OFF)
+        run_job('load', LOAD, 1200)
         wifi_off = run_job('wifi-off', WIFI_OFF)
         guest.stop()
     finally:

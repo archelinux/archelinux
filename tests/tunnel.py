@@ -695,6 +695,13 @@ with tempfile.TemporaryDirectory() as directory:
             else:
                 assert not code and reset and set(Systemd.SOCKETS) <= systemd.active, (code, err)
             assert run_cli('off', '--root', directory)[0] == 0
+    # "off --offline" only removes files, so it refuses to run where the rules are loaded, but not in a chroot.
+    for chroot, tables, refused in ((False, {('inet', tunnel.TABLE)}, True), (False, set(), False), (True, {('inet', tunnel.TABLE)}, False)):
+        with patch.object(tunnel, 'require_root'), patch.object(tunnel, 'in_chroot', return_value=chroot), \
+                patch.object(tunnel, 'loaded_tables', return_value=tables), patch.object(tunnel, 'unconfigure') as unconfigure, \
+                patch.object(tunnel, 'forget') as forget:
+            code, out, err = run_cli('off', '--offline')
+        assert (unconfigure.called, forget.called) == (not refused, not refused) and ('Nothing changed' in str(code)) == refused, (code, out)
     # Only what is true: without systemd-networkd there is no network, and "off" does not say that there is.
     systemd = Systemd()
     systemd.broken = {'systemd-networkd.service'}

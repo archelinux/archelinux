@@ -1086,6 +1086,10 @@ def command_off(args):
     if root == Path('/'):
         require_root()
     if offline:
+        # The live rules and addresses would stay, and the network would later see them with the host name.
+        if root == Path('/') and not in_chroot() and ('inet', TABLE) in loaded_tables():
+            raise SystemExit('arche-tunnel: the tunnel is active on this computer, so --offline cannot turn it off. '
+                             'Nothing changed. Run "arche-tunnel off".')
         unconfigure(root)
         forget(root)
         print('Tunnel removed. Normal networking starts at the next boot.')

@@ -6,6 +6,7 @@ import importlib.util
 import io
 import json
 import os
+import random
 from pathlib import Path
 import re
 import shutil
@@ -241,6 +242,9 @@ assert accepts(rules) == [
 assert re.search(r'oifname "xray0" meta skuid 968 drop\n\t\toifname "xray0" ip daddr 203.0.113.7 tcp dport 443 ct mark 0x5ac31e07 drop\n'
                  r'\t\toifname "xray0" accept\n\t\t#[^\n]*\n\t\tip saddr 198.18.0.0/30 drop\n', rules)
 egress = rules.split('table netdev arche_tunnel {')[1]
+# A physical interface sends nothing with an address from a manufacturer.
+assert egress.index(f'meta oifkind {VIRTUAL} accept') < egress.index('ether saddr & 02:00:00:00:00:00 == 00:00:00:00:00:00 drop') < egress.index(
+    'meta skuid 0 ether type 0x888e accept')
 assert egress.index(f'ether type 0x888e meta oifkind {VIRTUAL} drop') < egress.index(f'meta oifkind {VIRTUAL} accept')
 hooks = r'type filter hook (\w+)(?: devices = \{ "\*" \})? priority filter; policy (\w+);'
 assert re.findall(hooks, rules) == [
@@ -319,7 +323,7 @@ assert kill['Service']['ExecStart'] == kill['Service']['ExecReload'] == ['/usr/b
 assert kill['Install']['WantedBy'] == ['sysinit.target']
 requires = ini('requires-kill-switch.conf')
 assert requires['Unit'] == {'Requires': ['arche-kill-switch.service'], 'After': ['arche-kill-switch.service']}
-assert requires['Service'] == {'ExecStartPre': ['+/usr/bin/arche-tunnel guard']}
+assert requires['Service'] == {'ExecStartPre': ['+/usr/bin/arche-tunnel guard %N']}
 pkgbuild = (PACKAGE / 'PKGBUILD').read_text()
 assert 'for unit in systemd-networkd iwd systemd-resolved systemd-timesyncd; do' in pkgbuild
 assert '"$units/$unit.service.d/arche-kill-switch.conf"' in pkgbuild
@@ -340,6 +344,11 @@ assert remove_hook['Action']['When'] == ['PreTransaction'] and 'AbortOnFail' in 
 assert remove_hook['Action']['Exec'] == ['/usr/bin/arche-tunnel removal-check']
 assert upgrade_hook['Trigger'] == {'Operation': ['Upgrade'], 'Type': ['Package'], 'Target': ['arche-tunnel', 'xray']}
 assert upgrade_hook['Action']['When'] == ['PostTransaction'] and upgrade_hook['Action']['Exec'] == ['/usr/bin/arche-tunnel apply']
+assert 'install -Dm644 81-arche-tunnel.rules -t "$pkgdir/usr/lib/udev/rules.d"' in pkgbuild
+# Every way that does not end in an accepted address leads to the mark that keeps systemd-networkd away from the card.
+assert [line for line in (PACKAGE / '81-arche-tunnel.rules').read_text().splitlines() if not line.startswith('#')][-3:] == [
+    'PROGRAM=="/usr/bin/arche-tunnel address $kernel", GOTO="arche_tunnel_end"', 'ENV{ID_NET_MANAGED_BY}="arche-tunnel"',
+    'LABEL="arche_tunnel_end"']
 assert 'arche-tunnel-remove.hook arche-tunnel-upgrade.hook -t "$pkgdir/usr/share/libalpm/hooks"' in pkgbuild
 
 service = ini('arche-tunnel.service')
@@ -434,6 +443,10 @@ lock_directory = tempfile.TemporaryDirectory()
 tunnel.LOCK = Path(lock_directory.name) / 'lock'
 tunnel.STOPPED = Path(lock_directory.name) / 'stopped'
 tunnel.SYSTEM_UNITS = Path(lock_directory.name) / 'system'
+tunnel.ADDRESSES = Path(lock_directory.name) / 'addresses'
+tunnel.ADDRESSES_LOCK = Path(lock_directory.name) / 'addresses.lock'
+tunnel.CARDS = Path(lock_directory.name) / 'net'
+tunnel.CARDS.mkdir()
 
 
 def run_cli(*argv, stdin=''):
@@ -561,6 +574,19 @@ with tempfile.TemporaryDirectory() as directory:
         (root / path).symlink_to('/nonexistent')
         assert tunnel.configured(root), path
         (root / path).unlink()
+    # systemd-networkd would use a file that comes before the ones of the tunnel, with the host name: refused.
+    for name, refused in (('0-lan.network', True), ('00-LAN.network', True), ('00-wired.network', False), ('10-lan.network', False)):
+        early = root / 'etc/systemd/network' / name
+        early.parent.mkdir(parents=True, exist_ok=True)
+        early.write_text('[Match]\nType=ether\n')
+        code, out, err = run_cli('set', '--root', directory, '-', stdin=BASE)
+        assert (code == f'arche-tunnel: /etc/systemd/network/{name} comes before the network files of the tunnel and would override '
+                'them. Rename it, for example to 50-LAN.network.'.replace('LAN', name[-11:-8])) == refused, code
+        assert tunnel.configured(root) != refused
+        early.write_text('')  # turns off a packaged file of that name
+        assert run_cli('set', '--root', directory, '-', stdin=BASE)[0] == 0
+        early.unlink()
+        assert run_cli('off', '--root', directory)[0] == 0
     # Files that arche-tunnel did not create do not stop "off", and stay; its own temporary files go.
     assert run_cli('set', '--root', directory, '-', stdin=BASE)[0] == 0
     extra, partial = root / 'etc/arche-tunnel/notes.txt', root / 'etc/arche-tunnel/.arche-tunnel-x1y2z3'
@@ -576,7 +602,8 @@ with tempfile.TemporaryDirectory() as directory:
     def machine(systemd, reset):
         """Patch everything of "set" and "off" that would touch this computer."""
         stack = ExitStack()
-        for item in (*systemd.patches(), patch.object(tunnel, 'require_root'), patch.object(tunnel, 'reset_interfaces', reset),
+        for item in (*systemd.patches(), patch.object(tunnel, 'require_root'), patch.object(tunnel, 'renew_addresses', reset),
+                     patch.object(tunnel, 'restore_addresses', reset),
                      patch.object(tunnel, 'uids', return_value=(968, 976)), patch.object(tunnel, 'packet_mark', return_value=(7, 9)),
                      patch.object(tunnel, 'unlimited_containers', return_value=False), patch.object(tunnel, 'MANAGED_LINKS', links),
                      patch.object(tunnel, 'XRAY_CONFIG', live['XRAY_CONFIG']), patch.object(tunnel, 'KILL_SWITCH', live['KILL_SWITCH']),
@@ -612,7 +639,7 @@ with tempfile.TemporaryDirectory() as directory:
 
             systemd.before = step
             arguments, stdin = (['set', '-'], BASE) if command == 'set' else (['off'], '')
-            with machine(systemd, lambda factory=False: (step('reset'), [])[1]), patch.object(tunnel, 'load_rules', load), \
+            with machine(systemd, lambda: (step('reset'), [])[1]), patch.object(tunnel, 'load_rules', load), \
                     patch.object(tunnel, 'configure'), patch.object(tunnel, 'apply_sysctls'):
                 try:
                     assert run_cli(*arguments, stdin=stdin)[0] == 0
@@ -639,7 +666,7 @@ with tempfile.TemporaryDirectory() as directory:
     assert run_cli('set', '--root', directory, '-', stdin=BASE)[0] == 0
     with patch.object(tunnel, 'require_root'), patch.object(tunnel, 'active', return_value=True), \
             patch.object(tunnel, 'run') as run, patch.object(tunnel, 'load_rules'), \
-            patch.object(tunnel, 'reset_interfaces', return_value=['eth7']), \
+            patch.object(tunnel, 'restore_addresses', return_value=['eth7']), \
             patch.object(tunnel, 'MANAGED_LINKS', links), patch.object(tunnel, 'XRAY_CONFIG', live['XRAY_CONFIG']), \
             patch.object(tunnel, 'KILL_SWITCH', live['KILL_SWITCH']), patch.object(Path, 'write_text', return_value=2):
         run.return_value = subprocess.CompletedProcess([], 0, '')
@@ -657,28 +684,38 @@ with tempfile.TemporaryDirectory() as directory:
             systemd = Systemd(missing=('iwd.service',))
             systemd.busy = busy
             reset, loaded = [], []
-            with machine(systemd, lambda factory=False: reset.append(factory) or []), \
-                    patch.object(tunnel, 'load_rules', loaded.append), patch.object(tunnel, 'configure'), patch.object(tunnel, 'apply_sysctls'):
+            with machine(systemd, lambda: reset.append(1) or []), \
+                    patch.object(tunnel, 'load_rules', loaded.append), patch.object(tunnel, 'configure'), patch.object(tunnel, 'apply_sysctls'), \
+                    patch.object(tunnel, 'kill_switch_state', lambda server: bool(loaded)):
                 code, out, err = run_cli(*command, stdin=BASE)
             if busy == 1000:
-                assert 'Everything stays blocked' in str(code) + err and not reset and len(loaded) == 1, (code, err)
+                assert code == ('arche-tunnel: cannot stop the network services.\nThe kill switch still blocks everything outside the '
+                                f'tunnel. Run "arche-tunnel {command[0]}" again.') and not reset and len(loaded) == 1, (code, err)
             else:
                 assert not code and reset and set(Systemd.SOCKETS) <= systemd.active, (code, err)
             assert run_cli('off', '--root', directory)[0] == 0
     # Only what is true: without systemd-networkd there is no network, and "off" does not say that there is.
     systemd = Systemd()
     systemd.broken = {'systemd-networkd.service'}
-    with machine(systemd, lambda factory=False: []), patch.object(tunnel, 'load_rules'):
+    with machine(systemd, list), patch.object(tunnel, 'load_rules'):
         code, out, err = run_cli('off')
         assert code == ('Tunnel off, but systemd-networkd.service did not start, so the network may not work. Run "arche-tunnel off" '
                         'again or restart the computer. When the network works, traffic goes out directly.') and not out, (code, out)
         systemd.broken.clear()
         code, out, err = run_cli('off')
         assert code == 0 and out.startswith('Tunnel off. Traffic now goes out directly') and set(Systemd.SOCKETS) <= systemd.active
+    # A network manager that cannot start, such as one for a card that is not there, is started once without waiting
+    # and does not count as a failure.
+    systemd = Systemd()
+    systemd.broken = {'wpa_supplicant-wired@eth0.service'}
+    with machine(systemd, list), patch.object(tunnel, 'load_rules'), patch.object(tunnel, 'run', side_effect=systemd.run) as run:
+        assert run_cli('off')[0] == 0
+    assert [args.args for args in run.call_args_list if 'wpa_supplicant-wired@eth0.service' in args.args and args.args[1] != 'show'] == [
+        ('systemctl', 'start', '--no-block', 'NetworkManager.service', 'wpa_supplicant-wired@eth0.service')]
     # After a boot that blocked everything: the sockets failed with their services, and "set" starts all of them again.
     systemd = Systemd(enabled=('systemd-networkd.service', 'systemd-resolved.service', 'systemd-timesyncd.service', 'iwd.service'))
     systemd.active = set(Systemd.SOCKETS)  # listed as "failed"
-    with machine(systemd, lambda factory=False: []), patch.object(tunnel, 'load_rules'), patch.object(tunnel, 'configure'), \
+    with machine(systemd, list), patch.object(tunnel, 'load_rules'), patch.object(tunnel, 'configure'), \
             patch.object(tunnel, 'apply_sysctls'):
         assert run_cli('set', '-', stdin=BASE)[0] == 0
     assert systemd.active >= {*normal, 'iwd.service', 'arche-tunnel.service'}, systemd.active
@@ -703,10 +740,14 @@ with patch.object(tunnel, 'require_root'), patch.object(tunnel, 'configured', re
     assert run_cli('apply')[0] == 1 and not loaded, 'after an upgrade the loaded rules stay'
 with patch.object(tunnel, 'require_root'), patch.object(tunnel, 'configured', return_value=True), \
         patch.object(tunnel, 'stored_server', return_value=server), patch.object(tunnel, 'configure', return_value=True) as configure, \
+        patch.object(tunnel, 'uids', return_value=(968, 976)), patch.object(tunnel, 'packet_mark', return_value=(7, 9)), \
+        patch.object(tunnel, 'load_rules', loaded.append), \
         patch.object(tunnel, 'run', side_effect=lambda *command, **kwargs: commands.append(command)):
     assert run_cli('apply', '--boot')[0] == 0
     configure.assert_called_once_with(Path('/'), server, renew_mark=True)
-    assert commands == [('nft', '-f', '/etc/arche-tunnel/kill-switch.nft')]
+    # Rules without DHCP first, until no card has an old address.
+    assert commands == [('nft', '-f', '/etc/arche-tunnel/kill-switch.nft')] and loaded == [tunnel.kill_switch(server, 968, 976, (7, 9), local=False)]
+    assert tunnel.ADDRESSES.read_text() == 'ready\n'
     commands.clear()
     # A disk that cannot be written at boot: the rules on it are loaded as they are.
     configure.side_effect = [OSError(28, 'No space left on device'), False]
@@ -757,19 +798,27 @@ with patch.object(tunnel, 'require_root'), patch.object(tunnel, 'configured', re
 for is_configured, state, expected in ((False, False, 0), (True, True, 0), (True, False, 1)):
     with patch.object(tunnel, 'configured', return_value=is_configured), \
             patch.object(tunnel, 'kill_switch_state', return_value=state):
-        assert run_cli('guard')[0] == expected
+        with patch.object(tunnel, 'blocks_everything', return_value=False):
+            assert run_cli('guard', 'systemd-resolved')[0] == expected
+            # iwd only with the settings of the tunnel.
+            for settings, refused in (('/etc/iwd', is_configured), ('/usr/lib/arche-tunnel/iwd', False)):
+                with patch.dict(os.environ, CONFIGURATION_DIRECTORY=settings):
+                    assert run_cli('guard', 'iwd')[0] == int(expected or refused)
         # And pacman does not remove the package while the tunnel is on.
         assert run_cli('removal-check')[0] == int(is_configured)
-# Status: "ACTIVE" only for the rules of the configured server.
-for stored, blocked, state, expected in ((server, False, True, 'ACTIVE'), (None, True, True, 'BLOCKING EVERYTHING'),
-                                         (server, True, False, 'BLOCKING EVERYTHING'), (None, False, True, 'NOT ACTIVE'),
-                                         (server, False, False, 'NOT ACTIVE')):
+# Status: from the rules that are loaded, also when they are for another server or the configuration is damaged.
+for stored, blocked, state, expected, code in (
+        (server, False, lambda wanted: True, 'ACTIVE', 1), (None, True, lambda wanted: True, 'BLOCKING EVERYTHING', 2),
+        (server, True, lambda wanted: wanted is None, 'BLOCKING EVERYTHING', 2), (None, False, lambda wanted: True, 'ACTIVE', 2),
+        (server, False, lambda wanted: wanted is None, 'ACTIVE', 2), (server, False, lambda wanted: False, 'NOT ACTIVE', 2)):
     with patch.object(tunnel, 'require_root'), patch.object(tunnel, 'configured_server', return_value=stored), \
             patch.object(tunnel, 'loaded_tables', return_value={('inet', 'arche_tunnel')}), patch.object(tunnel, 'active', return_value=False), \
-            patch.object(tunnel, 'blocks_everything', return_value=blocked), patch.object(tunnel, 'kill_switch_state', return_value=state):
-        code, out, err = run_cli('status')
-        assert code == 2 and out.startswith(f'Kill switch: {expected}.'), (stored, blocked, state, out)
+            patch.object(tunnel, 'blocks_everything', return_value=blocked), patch.object(tunnel, 'kill_switch_state', state), \
+            patch.object(tunnel, 'MANAGED_LINKS', {}), patch.object(tunnel, 'XRAY_CONFIG', '/'), patch.object(tunnel, 'KILL_SWITCH', '/'):
+        result, out, err = run_cli('status')
+        assert result == code and out.startswith(f'Kill switch: {expected}.'), (stored, blocked, out)
         assert ('Nothing gets through' in out) == (expected == 'ACTIVE'), 'true only behind the kill switch'
+        assert ('does not match the configuration' in out) == (expected == 'ACTIVE' and code == 2), out
 # It warns about every network manager that runs, also instances of templates.
 for unit, warns in (('dhcpcd@eth0.service', True), ('wpa_supplicant-wired@eth0.service', True), ('NetworkManager.service', True),
                     ('NetworkManager-wait-online.service', False), ('sshd.service', False)):
@@ -800,7 +849,228 @@ for loaded_before in (False, True):
             patch.object(tunnel, 'load_rules', side_effect=SystemExit('arche-tunnel: the kill switch did not load:\nError')), \
             patch.object(tunnel, 'kill_switch_state', return_value=loaded_before):
         code, out, err = run_cli('set', '-', stdin=BASE)
-        assert 'did not load' in code and ('The tunnel is NOT on. Traffic goes out directly.' in code) == (not loaded_before) and not run.called
+        assert code == ('arche-tunnel: the kill switch did not load:\nError\n' + (
+            'The kill switch still blocks everything outside the tunnel. Run "arche-tunnel set" again.' if loaded_before else
+            'The tunnel is NOT on. Traffic goes out directly.')) and not run.called
 
-print('Tunnel share links, configuration, kill switch and units passed')
+
+
+# No address that a card had without the tunnel is ever used with it, and the other way around.
+class Computer:
+    """Network cards, rules, udev and systemd-networkd around the real "set", "off", "apply", "guard" and "address"."""
+    def __init__(self, cards):
+        self.cards = {}
+        self.direct, self.tunneled = set(), set()
+        self.tables, self.configured, self.networkd, self.marked = 'none', False, False, set()
+        self.steps, self.stop_at = 0, 0
+        for name, card in cards.items():
+            self.plug(name, card)
+
+    def write(self, name):
+        directory = tunnel.CARDS / name
+        directory.mkdir(exist_ok=True)
+        (directory / 'device').mkdir(exist_ok=True)
+        card = self.cards[name]
+        for key, value in (('type', '1'), ('address', card['address']), ('flags', hex(0x1002 | card['up']))):
+            with open(directory / key, 'w') as file:
+                file.write(value + '\n')
+
+    def plug(self, name, card):
+        """Also what a start of the computer does for each card; "link" is the address that a .link file sets."""
+        self.cards[name] = {**card, 'address': card.get('link') or card['factory'], 'up': 0}
+        self.write(name)
+        self.udev(name, 'add')
+        self.bring_up()
+
+    def udev(self, name, action):
+        self.marked.discard(name)
+        if self.configured:
+            with patch.dict(os.environ, ACTION=action):
+                if run_cli('address', name)[0]:
+                    self.marked.add(name)
+
+    def bring_up(self):
+        if self.networkd:
+            for name, card in self.cards.items():
+                card['up'] = int(card['up'] or name not in self.marked)
+                self.write(name)
+        self.look()
+
+    def look(self):
+        """What the network sees now."""
+        for card in self.cards.values():
+            if card['up'] and self.tables == 'none':
+                self.direct.add(card['address'])
+            elif card['up'] and self.tables == 'loaded':
+                self.tunneled.add(card['address'])
+
+    def step(self):
+        self.steps += 1
+        if self.steps == self.stop_at:
+            raise KeyboardInterrupt
+
+    def load(self, text):
+        self.step()
+        self.tables = ('none' if 'policy drop' not in text else 'blocked' if 'skuid' not in text
+                       else 'loaded' if 'udp dport 67' in text else 'quiet')
+        self.look()
+
+    def configure(self, *args, **kwargs):
+        self.step()
+        self.configured = True
+
+    def unconfigure(self, root):
+        self.step()
+        self.configured = False
+
+    def run(self, *command, **kwargs):
+        self.step()
+        code, out = 0, ''
+        if command[:3] == ('ip', 'link', 'set'):
+            card = self.cards[command[4]]
+            if command[5] == 'down':
+                card['up'] = 0
+            elif card.get('refuses') or card['up']:
+                code = 2
+            else:
+                card['address'] = command[6]
+            self.write(command[4])
+        elif command[0] == 'nft':
+            self.load(tunnel.kill_switch(server, 968, 976, MARK))
+        elif command[:2] == ('udevadm', 'trigger'):
+            names = [Path(command[-1]).name] if command[-1].startswith('/') else sorted(self.marked)
+            if '--dry-run' in command:
+                out = ''.join(f'/sys/devices/x/net/{name}\n' for name in names)
+            else:
+                for name in names:
+                    self.udev(name, 'change')
+        elif command[:2] == ('systemctl', 'mask'):
+            self.networkd = False
+        elif command[:2] == ('systemctl', 'stop') and 'systemd-networkd.service' in command:
+            self.networkd = False
+        elif command[:2] == ('systemctl', 'restart') and command[2] == 'arche-kill-switch.service':
+            code = run_cli('apply', '--boot')[0]
+        elif command[:2] == ('systemctl', 'restart') and command[2] == 'systemd-networkd.service':
+            code = self.start_networkd()
+        return subprocess.CompletedProcess(command, code, out)
+
+    def start_networkd(self):
+        code = run_cli('guard', 'systemd-networkd')[0]
+        self.networkd = not code
+        self.bring_up()
+        return code
+
+    def reboot(self):
+        self.tables, self.networkd = 'none', False
+        tunnel.ADDRESSES.unlink(missing_ok=True)
+        tunnel.STOPPED.unlink(missing_ok=True)
+        for card in self.cards.values():
+            card['up'] = 0
+        for name, card in list(self.cards.items()):
+            self.plug(name, {key: card[key] for key in card if key not in ('address', 'up')})
+        assert run_cli('apply', '--boot')[0] == 0
+        self.start_networkd()
+
+    def command(self, name, stop_at=0):
+        self.steps, self.stop_at = 0, stop_at
+        try:
+            return run_cli(*([name, '-'] if name == 'set' else [name]), stdin=BASE)
+        except KeyboardInterrupt:
+            return None
+        finally:
+            self.stop_at = 0
+
+    def patches(self):
+        stack = ExitStack()
+        for name, value in {
+                'run': self.run, 'load_rules': self.load, 'configure': self.configure, 'unconfigure': self.unconfigure, 'forget': lambda root: None,
+                'configured': lambda root: self.configured, 'stored_server': lambda root: server, 'uids': lambda root: (968, 976),
+                'packet_mark': lambda root: MARK, 'kill_switch_state': lambda server: self.tables != 'none', 'in_chroot': lambda: False,
+                'loaded_tables': lambda: {('inet', tunnel.TABLE)} if self.tables != 'none' else set(), 'xray_replaced': lambda: False,
+                'blocks_everything': lambda: self.tables == 'blocked', 'check_network_files': lambda root: None, 'require_root': lambda: None,
+                'active': lambda unit: False, 'enabled': lambda unit: True, 'running_managers': list, 'enabled_managers': list,
+                'unlimited_containers': lambda: False, 'permanent_address': lambda name: self.cards[name].get('permanent', self.cards[name]['factory'])}.items():
+            stack.enter_context(patch.object(tunnel, name, value))
+        stack.enter_context(patch.object(Path, 'write_text', return_value=2))
+        return stack
+
+
+CARDS = {'eth0': {'factory': '00:11:22:33:44:55'}, 'eth1': {'factory': '00:11:22:33:44:66', 'link': '02:aa:bb:cc:dd:01'},
+         'eth2': {'factory': '00:11:22:33:44:77', 'refuses': True}, 'eth3': {'factory': '02:aa:bb:cc:dd:02', 'permanent': None}}
+
+
+def computer(cards=CARDS):
+    shutil.rmtree(tunnel.CARDS)
+    tunnel.CARDS.mkdir()
+    for path in (tunnel.ADDRESSES, tunnel.STOPPED):
+        path.unlink(missing_ok=True)
+    made = Computer({})
+    with made.patches():
+        for name, card in cards.items():
+            made.plug(name, card)
+        made.start_networkd()
+    return made
+
+
+def check(made, history):
+    assert not made.direct & made.tunneled, (history, made.direct & made.tunneled)
+
+
+made = computer()
+with made.patches():
+    code, out, err = made.command('set')
+    assert code == 0 and 'eth2 does not accept a new MAC address, so it stays off while the tunnel is on.\n' in out and 'eth1' not in out, (code, out)
+    assert [card['up'] for card in made.cards.values()] == [1, 1, 0, 1] and len(made.tunneled) == 3, made.cards
+    first = set(made.tunneled)
+    for step in (made.reboot, lambda: made.command('set'), lambda: made.command('apply')):
+        step()
+        check(made, 'set')
+    assert len(made.tunneled) == 9 and first < made.tunneled, 'new at every start and every "set", kept by an upgrade'
+    assert made.command('off')[0] == 0 and made.cards['eth0']['address'] == CARDS['eth0']['factory'] and made.cards['eth2']['up'], made.cards
+    check(made, 'off')
+    assert made.command('off')[0] == 0 and made.cards['eth0']['address'] == CARDS['eth0']['factory'], '"off" again changes nothing'
+# The two ways in which "set" once kept an address: "off" twice, and an address that the user chose.
+for before in (['off', 'off'], ['custom']):
+    made = computer({'eth0': CARDS['eth0']})
+    with made.patches():
+        for name in ['set', *before] if before[0] == 'off' else before:
+            if name == 'custom':
+                made.cards['eth0']['address'] = '02:aa:bb:cc:dd:03'
+                made.look()
+            else:
+                made.command(name)
+        made.command('set')
+        assert made.tunneled
+        check(made, before)
+# Any order of "set", "off", upgrades, reboots, new cards and own addresses, interrupted anywhere.
+random.seed(7)
+for _ in range(150):
+    made, history = computer(), []
+    with made.patches():
+        for _ in range(12):
+            what = random.choice(('set', 'set', 'off', 'off', 'apply', 'reboot', 'plug', 'custom', 'networkd', 'kill-switch'))
+            stop_at = random.choice((0, 0, random.randrange(1, 60)))
+            history.append((what, stop_at))
+            if what in ('set', 'off', 'apply'):
+                made.command(what, stop_at)
+            elif what == 'reboot':
+                made.reboot()
+            elif what == 'plug':
+                name = random.choice(list(CARDS))
+                made.plug(name, CARDS[name])
+            elif what == 'custom' and made.tables == 'none':
+                card = made.cards['eth0']
+                card['address'] = ':'.join(['02', *(f'{random.randrange(256):02x}' for _ in range(5))])
+                made.write('eth0')
+                made.look()
+            elif what == 'networkd':  # a program starts it in between
+                made.start_networkd()
+            elif what == 'kill-switch':
+                run_cli('apply', '--boot')
+            check(made, history)
+        made.command('off')
+        assert made.command('set')[0] == 0
+        check(made, history)
+
+print('Tunnel share links, configuration, kill switch, units and addresses passed')
 sys.exit(0)

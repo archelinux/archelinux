@@ -38,9 +38,11 @@ User=xray
 Type=unreachable
 Priority=7351
 
-# Routes to directly connected networks: container and VM bridges work. The
-# kill switch drops anything for the physical network's own subnet, so local
-# network addresses are unreachable; there is no LAN exception.
+# Routes to directly connected networks: replies reach containers and virtual
+# machines on a bridge, so they can use the tunnel. Connections between them and
+# this computer, including its DHCP and DNS servers for them, stay blocked: the
+# kill switch drops them. It also drops anything for the physical network's own
+# subnet, so local network addresses are unreachable; there is no LAN exception.
 [RoutingPolicyRule]
 Table=main
 SuppressPrefixLength=0

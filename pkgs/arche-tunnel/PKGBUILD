@@ -13,18 +13,18 @@ source=('arche-tunnel' 'arche-kill-switch.service' 'arche-tunnel.service' 'requi
         'nftables.service.conf' '00-arche-tunnel-ether.link' '00-arche-tunnel-ether.network'
         '00-arche-tunnel-wlan.network' '00-arche-tunnel-xray0.netdev' '00-arche-tunnel-xray0.network' 'resolved.conf' 'timesyncd.conf'
         'sysctl.conf' 'iwd-main.conf' 'iwd.service.conf' 'nftables.nft' 'containers.conf' 'other-managers.conf' 'arche-tunnel-remove.hook'
-        'arche-tunnel-upgrade.hook' 'tunnel.md')
-sha256sums=('68b0d31e62ad73b6b3f06c89b9abca19ffd89837cd8812a5370cf42be9293fe9' '949f58a1cd832e3cf3700fe98a708db06646d3cb53169f4c810628871eb0f46e'
-            '39ac3a4b37f7013b13df74d11863c2d6cd6d941a4a2808671bd4a7daa5bba8e2' '8f8e5b00d38199423a583745e9261339a54af93e2270b3bb60d673d470ee72b1'
-            '42b3729ba7ea7e340e906d3194d993621565b329a5d8bd14671f59652ffc1e17' '8bfdc8e1c5faa37f1d167775398499032a32fee0d74b6759bd61a525e7391ebb'
+        'arche-tunnel-upgrade.hook' '81-arche-tunnel.rules' 'tunnel.md')
+sha256sums=('8aebfeb440706d46646f4a50e30dd64f6549f7beab0325613469bc87aae51e89' '949f58a1cd832e3cf3700fe98a708db06646d3cb53169f4c810628871eb0f46e'
+            '39ac3a4b37f7013b13df74d11863c2d6cd6d941a4a2808671bd4a7daa5bba8e2' '23c97fbbd6619c326005ab47e6af30571753689610740ca89d26bcff173692b8'
+            '42b3729ba7ea7e340e906d3194d993621565b329a5d8bd14671f59652ffc1e17' '21f69e55ae3559e213b2a93fdf37ab95f343673ec92c6be444fa737dabdc1e12'
             '679b422e73e7be1e44d18513a5edafdd2973286a92c4e8c3cf07c9eccdbb9576' '0694546c6813bec2123207f5fae58058f4a00183fe885db318b77c85f083e553'
-            '1978f97c175b2d9ff3949b0e0a2a0e0bacf83df8ebb76eaaeb60f348c61dd6d0' 'aa0eda62f6a3b32720f9f30438d76c62042c5ada7afeca4f68e3571988888505'
+            '1978f97c175b2d9ff3949b0e0a2a0e0bacf83df8ebb76eaaeb60f348c61dd6d0' 'e8b16803a36602bd8aba87a829cc020c7309dc7d4c9632c6fb9b5ff402263c6e'
             '0515b0bb0b6c0a9d1d2d177b8679acc5678d9254435bce89d7a8a4635deaeef0' '6751148b95b82873e8d7b2bbdb9cef2d0fd2ecf3dfece4d29ddc0a06a193cd6e'
             '2b9d2c00e0cd4ec6ec3797a47c3a86dd222cc49b831bb98597ed3e2a3baf7ed5' 'b1a3f3d4e0d413e31d8d4ba04ae85a2c816aa8ce6d4ae8bb0d293749414a641a'
             'df3bca8a65e092b629da7582e3da6e15ab008831a14add782e7be98d4e008180' '22d10cfdd04e1130b73fabb2cfb3f6e2c8fc151551ee8b8508e3d7635f325e44'
             'fdfabf14e1cba8689b63f1326917d98d7bb08657901594a94a4fc484b321ded4' '976331c8314fcd890737b3941db86a9ed6d4f1df4f4138d98cd6ce36074d3b68'
             '06eefb026163f0f9c70e0db9085b0234efe2bb69e1f751f7236593bd3f6722e6' 'cfa24355c885662868d8f51b069168b04918602b64c1bf3bccb55648b6492dd4'
-            '6357989f30f2181675b4f5c82f76fa1f24dd49c904e2202314e7744549475772')
+            'eedb4ee54c29dc582f7aaa437a2f36d2e3aff7831a1938b9ac137e501c0236ac' 'd54ff51dfe44c04a0a4d15509ae199d7583fc509f0d83942b5c9590f2fdcad0e')
 
 package() {
   local units="$pkgdir/usr/lib/systemd/system" unit
@@ -41,6 +41,8 @@ package() {
   install -Dm644 00-arche-tunnel-ether.link 00-arche-tunnel-ether.network 00-arche-tunnel-wlan.network \
     00-arche-tunnel-xray0.netdev 00-arche-tunnel-xray0.network -t "$pkgdir/usr/lib/arche-tunnel/network"
   install -Dm644 resolved.conf timesyncd.conf sysctl.conf iwd.service.conf nftables.nft containers.conf other-managers.conf -t "$pkgdir/usr/lib/arche-tunnel"
+  # Does nothing without a tunnel.
+  install -Dm644 81-arche-tunnel.rules -t "$pkgdir/usr/lib/udev/rules.d"
   install -Dm644 arche-tunnel-remove.hook arche-tunnel-upgrade.hook -t "$pkgdir/usr/share/libalpm/hooks"
   install -Dm644 iwd-main.conf "$pkgdir/usr/lib/arche-tunnel/iwd/main.conf"
   install -Dm644 tunnel.md "$pkgdir/usr/share/doc/arche-tunnel/tunnel.md"

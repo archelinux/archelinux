@@ -123,7 +123,8 @@ def job(work, name, script, timeout=180):
     temp.write_text("set -euxo pipefail\n" + script + "\n")
     temp.rename(path)
     done = Path(str(path) + ".done")
-    wait_for(done.exists, timeout, name)
+    # The guest creates the file before it writes the exit status to it.
+    wait_for(lambda: done.exists() and done.read_text().strip(), timeout, name)
     print(Path(str(path) + ".log").read_text(), flush=True)
     if done.read_text().strip() != "0":
         raise RuntimeError("Guest job failed: " + name)

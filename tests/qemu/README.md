@@ -68,8 +68,15 @@ filter-dump. The captures cover:
 - simulated Wi-Fi (mac80211_hwsim), recorded at the access point, with a new
   address after iwd restarts, and with the WPA handshake sent by the driver and
   through a packet socket
-- refused package removal, a package upgrade, `arche-tunnel off`, and `set`
-  while the normal network is running
+- refused package removal, upgrades of `arche-tunnel` and `xray`,
+  `arche-tunnel off`, and `set` while the normal network is running and while the
+  computer is busy
+- `off` and `set` interrupted at several points and run again, and a program that
+  starts systemd-networkd in between
+- the MAC addresses: `off` twice and then `set`, an interrupted `off` run again and
+  then `set`, an address that the user set before `set`, a `.link` file that comes
+  before the one of the tunnel, a card that is plugged in again, a card that refuses
+  a new address, and suspend
 - boots with `nftables.service` enabled, with the rules file missing, with the
   kill switch masked, with a damaged configuration and with an interrupted
   `arche-tunnel off`; the last three must not send a single frame, while a
@@ -77,7 +84,9 @@ filter-dump. The captures cover:
 
 It fails if the guest sends anything except ARP for its own address, DHCPv4 with
 nothing but the options of the RFC 7844 anonymity profile, or REALITY connections
-to the tunnel server, or if the host name or machine ID appear in any frame. After
+to the tunnel server, or if the host name or machine ID appear in any frame. At the
+end it compares the addresses in all captures: no MAC address, no IPv6 address made
+from one and no DHCP client ID may be in both direct and tunnel traffic. After
 `arche-tunnel off`, direct traffic is captured as a control: forged frames, AF_XDP,
 DNS and plain connections must work and each kind must be reported as a leak. The
 server needs internet access. Captures and `results.json` stay in the work

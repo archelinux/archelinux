@@ -8,6 +8,9 @@ anything but ARP for its own address, anonymous DHCPv4, or REALITY connections
 to the tunnel server. A second port on the same virtual hub plays a host on
 the local network and probes the guest.
 
+A second capture of every boot runs from power-on to power-off. At the end, the
+addresses in all of them are compared: none may be in direct and in tunnel traffic.
+
   sudo tests/qemu/tunnel-leak.py IMAGE_DIR REPO_DIR [--work DIR]
 
 IMAGE_DIR holds disk.raw and server.json; REPO_DIR holds the xray and
@@ -534,11 +537,15 @@ networkctl reconfigure $wlan
 arche-tunnel test --wait 90
 # iwd uses another address the next time it starts. The handshake went through nl80211 until now, past
 # nftables. Some drivers cannot do that: then iwd sends it through a packet socket, and the kill switch decides.
-mkdir -p /run/iwd-test /run/systemd/system/iwd.service.d
+mkdir -p /run/iwd-test
 sed 's/^\[General\]$/&\nControlPortOverNL80211=false/' /usr/lib/arche-tunnel/iwd/main.conf > /run/iwd-test/main.conf
-printf '[Service]\nEnvironment=CONFIGURATION_DIRECTORY=/run/iwd-test\n' > /run/systemd/system/iwd.service.d/zz-test.conf
-systemctl daemon-reload
-systemctl restart iwd.service
+mount --bind /run/iwd-test /usr/lib/arche-tunnel/iwd
+# Also when a program set an address before iwd starts.
+systemctl stop iwd.service
+for device in $(ls -d /sys/class/net/*/phy80211 | cut -d/ -f5); do
+  ip link set $device down; ip link set $device address 02:aa:bb:cc:dd:0f
+done
+systemctl start iwd.service
 for attempt in $(seq 60); do
   wlan=$(ip -br -4 addr | awk '$3 ~ /^10\.77\.0\./ {print $1}')
   grep -q "$(cat /sys/class/net/${wlan:-lo}/address)" /tmp/ap.leases && break; sleep 1
@@ -550,8 +557,16 @@ sleep 3
 kill $sniffer
 kill $(cat /tmp/ap-dnsmasq.pid); pkill hostapd
 systemctl stop iwd.service
-rm -r /run/iwd-test /run/systemd/system/iwd.service.d
+umount /usr/lib/arche-tunnel/iwd
+rm -r /run/iwd-test
+# And iwd does not start with the settings of the user, which a missing drop-in would give it.
+mkdir -p /run/systemd/system/iwd.service.d
+printf '[Service]\nEnvironment=CONFIGURATION_DIRECTORY=/etc/iwd\n' > /run/systemd/system/iwd.service.d/zz-test.conf
 systemctl daemon-reload
+fail systemctl start iwd.service
+rm -r /run/systemd/system/iwd.service.d
+systemctl daemon-reload
+systemctl reset-failed iwd.service
 ip netns del ap
 modprobe -r mac80211_hwsim
 rm /var/lib/iwd/tunnelwifi.psk
@@ -860,9 +875,229 @@ test -n "$wlan"
 echo "STATION $(cat /sys/class/net/$wlan/address)"
 cat /tmp/ap.leases
 sleep 3
+# And "set" while Wi-Fi is connected directly.
+arche-tunnel set /run/arche-test/link-remote.txt
+for attempt in $(seq 90); do
+  wlan=$(ip -br -4 addr | awk '$3 ~ /^10\.77\.0\./ {print $1}')
+  grep -q "$(cat /sys/class/net/${wlan:-lo}/address)" /tmp/ap.leases && break; sleep 1
+done
+test -n "$wlan"
+echo "STATION $(cat /sys/class/net/$wlan/address)"
+arche-tunnel off
+sleep 3
 kill $sniffer
 systemctl stop iwd.service
 kill $(cat /tmp/ap-dnsmasq.pid); pkill hostapd
+'''
+
+ADDRESS_HELPERS = r'''
+mac() { cat /sys/class/net/$nic/address; }
+direct() {  # traffic that the network sees without the tunnel, from the address of now
+  for attempt in $(seq 60); do curl -fsS --max-time 10 -o /dev/null https://archlinux.org/ && break; sleep 2; done
+  curl -fsS --max-time 10 -o /dev/null https://archlinux.org/
+  echo "DIRECT $(mac)"
+}
+tunneled() {
+  arche-tunnel test --wait 90
+  echo "TUNNELED $(mac)"
+}
+killed() {  # killed PROGRAM PATTERN COMMAND...: kill -9 when it has run PROGRAM with these arguments
+  mkdir -p /tmp/bin; rm -f /tmp/bin/*
+  printf '#!/bin/sh
+case "$*" in %s) /usr/bin/%s "$@"; kill -9 $PPID; exit 1;; esac
+exec /usr/bin/%s "$@"
+' "$2" $1 $1 > /tmp/bin/$1
+  chmod +x /tmp/bin/$1
+  shift 2
+  fail env PATH=/tmp/bin:$PATH "$@"
+}
+remote=/run/arche-test/link-remote.txt
+'''
+
+ADDRESSES = ADDRESS_HELPERS + r'''
+# The network sees the host name with the address that the card has at this moment. "set" never keeps it.
+direct
+arche-tunnel set $remote
+tunneled
+arche-tunnel off; direct
+arche-tunnel off; direct
+test "$(mac)" = ''' + FACTORY_MAC + r'''
+arche-tunnel set $remote
+tunneled
+# "off", killed when it has changed the address and when it has deleted the rules, and run again.
+killed ip '*" address "*' arche-tunnel off
+arche-tunnel off; direct
+arche-tunnel set $remote
+tunneled
+killed systemctl '"start systemd-"*' arche-tunnel off
+arche-tunnel off; direct
+arche-tunnel set $remote
+tunneled
+arche-tunnel off; direct
+# An address that the user chose.
+ip link set $nic down; ip link set $nic address 02:aa:bb:cc:dd:01; ip link set $nic up
+direct
+arche-tunnel set $remote
+tunneled
+test "$(mac)" != 02:aa:bb:cc:dd:01
+arche-tunnel off; direct
+test "$(mac)" = ''' + FACTORY_MAC + r'''
+# "set", killed when the kill switch is loaded, while systemd-networkd still runs with the host name and the old
+# address. A package upgrade or a restart of the unit does not let that address out.
+killed systemctl daemon-reload arche-tunnel set $remote
+before=$(mac)
+test "$before" = ''' + FACTORY_MAC + r'''
+arche-tunnel apply
+test "$(mac)" != "$before"
+systemctl restart arche-kill-switch.service
+sleep 5
+arche-tunnel set $remote
+tunneled
+'''
+
+IDENTIFIERS = ADDRESS_HELPERS + r'''
+# Another server: a new address too.
+before=$(mac)
+arche-tunnel set /run/arche-test/link.txt
+tunneled
+test "$(mac)" != "$before"
+before=$(mac)
+# Its rules do not load: the old ones stay, and that is what the messages say.
+mkdir -p /tmp/bin; rm -f /tmp/bin/*
+printf '#!/bin/sh
+[ "$*" = "-f -" ] && { echo Error >&2; exit 1; }
+exec /usr/bin/nft "$@"
+' > /tmp/bin/nft
+chmod +x /tmp/bin/nft
+fail env PATH=/tmp/bin:$PATH arche-tunnel set $remote 2> /tmp/set.log
+cat /tmp/set.log
+grep -x 'The kill switch still blocks everything outside the tunnel. Run "arche-tunnel set" again.' /tmp/set.log
+status=0; arche-tunnel status > /tmp/status.log || status=$?
+cat /tmp/status.log
+test $status = 2
+grep '^Kill switch: ACTIVE' /tmp/status.log
+grep 'does not match the configuration' /tmp/status.log
+fail curl -sS --max-time 5 --interface $nic http://1.1.1.1/
+arche-tunnel set $remote
+tunneled
+# A network file that would override the ones of the tunnel, and send the host name.
+printf '[Match]
+Type=ether
+[Network]
+DHCP=yes
+' > /etc/systemd/network/00-LAN.network
+fail arche-tunnel set $remote
+fail systemctl restart systemd-networkd.service
+journalctl -b -u systemd-networkd.service | grep '00-LAN.network comes before the network files of the tunnel'
+rm /etc/systemd/network/00-LAN.network
+systemctl reset-failed systemd-networkd.service
+systemctl start systemd-networkd.service
+tunneled
+before=$(mac)
+# A restart of the network: the same address.
+systemctl restart systemd-networkd.service
+tunneled
+test "$(mac)" = "$before"
+# The card is unplugged and plugged in again: another address.
+device=$(basename "$(readlink -f /sys/class/net/$nic/device)")
+echo $device > /sys/bus/virtio/drivers/virtio_net/unbind
+echo $device > /sys/bus/virtio/drivers/virtio_net/bind
+udevadm settle
+tunneled
+test "$(mac)" != "$before" -a "$(mac)" != ''' + FACTORY_MAC + r'''
+# An enabled service for a card that is not there does not hold up "off" or make it fail.
+printf '[Unit]
+BindsTo=sys-subsystem-net-devices-%%i.device
+After=sys-subsystem-net-devices-%%i.device
+[Service]
+ExecStart=/usr/bin/sleep infinity
+' > /etc/systemd/system/wpa_supplicant@.service
+mkdir -p /etc/systemd/system/multi-user.target.wants
+ln -s ../wpa_supplicant@.service /etc/systemd/system/multi-user.target.wants/wpa_supplicant@wlan9.service
+systemctl daemon-reload
+start=$SECONDS
+arche-tunnel off
+echo "off: $((SECONDS - start)) s"
+test $((SECONDS - start)) -lt 30
+direct
+systemctl stop wpa_supplicant@wlan9.service
+rm /etc/systemd/system/multi-user.target.wants/wpa_supplicant@wlan9.service /etc/systemd/system/wpa_supplicant@.service
+# The user's own .link file comes before the one of the tunnel. The next boot is with the tunnel.
+printf '[Match]
+OriginalName=*
+[Link]
+NamePolicy=keep kernel database onboard slot path
+MACAddress=02:aa:bb:cc:dd:02
+' > /etc/systemd/network/00-a.link
+arche-tunnel set $remote
+tunneled
+# Suspend and resume every device. The folder that this job runs from does not survive that, so it happens later,
+# and the next boot looks at the result.
+cat > /root/suspend.sh <<'SH'
+nic=$1
+cat /sys/class/net/$nic/address
+echo devices > /sys/power/pm_test
+echo mem > /sys/power/state
+echo none > /sys/power/pm_test
+cat /sys/class/net/$nic/address
+arche-tunnel test --wait 60
+echo "test=$?"
+arche-tunnel status
+echo "status=$?"
+sync
+SH
+systemd-run --on-active=3 sh -c "sh /root/suspend.sh $nic > /root/suspend.log 2>&1"
+sync
+'''
+
+EARLY_LINK = ADDRESS_HELPERS + r'''
+# The suspended computer kept the address and the tunnel.
+cat /root/suspend.log
+test "$(sed -n 1p /root/suspend.log)" = "$(sed -n 2p /root/suspend.log)"
+grep -x test=0 /root/suspend.log
+grep -x status=0 /root/suspend.log
+udevadm test-builtin net_setup_link /sys/class/net/$nic 2>&1 | grep 00-a.link
+test "$(mac)" != 02:aa:bb:cc:dd:02
+tunneled
+arche-tunnel off
+direct
+# A card that refuses another address, from udev's own .link files too. The next boot is with the tunnel.
+printf '[Match]\nOriginalName=*\n[Link]\nNamePolicy=keep kernel database onboard slot path\nMACAddressPolicy=none\n' > /etc/systemd/network/00-a.link
+mv /usr/bin/ip /usr/bin/ip.real
+printf '#!/bin/sh
+case "$*" in "link set dev "*" address "*) echo "RTNETLINK answers: Operation not supported" >&2; exit 2;; esac
+exec /usr/bin/ip.real "$@"
+' > /usr/bin/ip
+chmod +x /usr/bin/ip
+arche-tunnel set $remote | tee /tmp/set.log
+grep -x "$nic does not accept a new MAC address, so it stays off while the tunnel is on." /tmp/set.log
+fail arche-tunnel test
+sync
+'''
+
+REFUSED = ADDRESS_HELPERS + r'''
+sleep 20
+test "$(mac)" = ''' + FACTORY_MAC + r'''
+systemctl is-active systemd-networkd.service arche-kill-switch.service
+fail grep -q UP <(ip -br link show dev $nic)
+networkctl --no-pager | grep "$nic.*unmanaged"
+arche-tunnel status | tee /tmp/status.log || true
+grep "Warning:     $nic does not accept a new MAC address, so it stays off while the tunnel is on." /tmp/status.log
+systemctl restart systemd-networkd.service
+sleep 5
+fail grep -q UP <(ip -br link show dev $nic)
+'''
+
+ACCEPTED = ADDRESS_HELPERS + r'''
+# Without the tunnel the card works, and with the tunnel too when it takes another address.
+arche-tunnel off
+direct
+mv /usr/bin/ip.real /usr/bin/ip
+rm /etc/systemd/network/00-a.link
+arche-tunnel set $remote
+tunneled
+arche-tunnel off
+direct
 '''
 
 
@@ -1133,6 +1368,7 @@ class Guest:
             '-netdev', 'hubport,id=h2,hubid=0,netdev=lan',
             # Records every frame in both directions from power-on.
             '-object', f'filter-dump,id={capture},netdev=n0,file={self.work / (capture + ".pcap")}',
+            '-object', f'filter-dump,id=all-{label},netdev=n0,file={self.work / f"all-{label}.pcap"}',
             '-virtfs', f'local,path={self.work / "share"},mount_tag=archetest,security_model=none',
             '-qmp', f'unix:{self.qmp},server=on,wait=off',
             '-serial', f'file:{self.work / (label + "-serial.log")}',
@@ -1309,6 +1545,97 @@ def after_off(path, session, name=b'leaktest-host'):
     return problems
 
 
+def dhcp_packet(frame):
+    """(BOOTP fields, options) of a DHCP frame."""
+    bootp = frame[14 + (frame[14] & 0x0f) * 4 + 8:14 + struct.unpack('!H', frame[16:18])[0]]
+    options, index = {}, 240
+    while index + 1 < len(bootp) and bootp[index] != 255:
+        if bootp[index]:
+            options[bootp[index]] = bootp[index + 2:index + 2 + bootp[index + 1]]
+            index += 1 + bootp[index + 1]
+        index += 1
+    return bootp, options
+
+
+def address_forms(text):
+    """How a MAC address can show up inside a frame: as it is, and in an IPv6 address made from it."""
+    raw = bytes.fromhex(text.replace(':', ''))
+    return raw, bytes((raw[0] ^ 2,)) + raw[1:3] + b'\xff\xfe' + raw[3:]
+
+
+class AddressUse:
+    """Which addresses all captures show in direct traffic and which in tunnel traffic. Direct is everything that the
+    kill switch would stop; with the tunnel, a computer sends anonymous DHCP and REALITY connections. ARP and EAPOL
+    look the same in both."""
+
+    def __init__(self, port, servers):
+        self.port, self.servers = port, servers
+        self.seen = {'direct': {}, 'tunnel': {}}  # MAC address -> where it was seen first
+        self.clients = {'direct': set(), 'tunnel': set()}  # DHCP client IDs
+        self.paths, self.asked = [], []
+        self.leased = {}  # IP address -> the MAC addresses that got it, in all captures so far
+
+    def add(self, path, subnet=SUBNET, others=()):
+        others = {*SLIRP_MACS, LAN_MAC, *others}
+        self.paths.append((path, others))
+        offered = {}  # the same in this capture
+        for number, frame in enumerate(frames(path), 1):
+            source, ethertype = mac(frame[6:12]), struct.unpack('!H', frame[12:14])[0]
+            udp_ports = frame[34:38] if ethertype == 0x0800 and frame[23] == 17 else b''
+            where = f'{path.name} frame {number}'
+            if source in others:
+                if udp_ports == struct.pack('!HH', 67, 68):
+                    bootp, _ = dhcp_packet(frame)
+                    for leases in (offered, self.leased):
+                        leases.setdefault(bytes(bootp[16:20]), set()).add(mac(bootp[28:34]))
+                continue
+            if ethertype in (0x0806, 0x888e) or ethertype < 0x600:
+                continue
+            mode = 'direct'
+            if udp_ports == struct.pack('!HH', 68, 67):
+                bootp, options = dhcp_packet(frame)
+                if not dhcp_problems(frame, source, subnet):
+                    mode = 'tunnel'
+                if 61 in options:
+                    self.clients[mode].add(bytes(options[61]))
+                for wanted in (bytes(options.get(50, b'')), bytes(bootp[12:16])):
+                    if wanted.strip(b'\0') and source not in offered.get(wanted, ()):
+                        self.asked.append((where, source, wanted, set(offered.get(wanted, ())), set(self.leased.get(wanted, ()))))
+            elif ethertype == 0x0800 and frame[23] == 6 and str(address(frame[30:34])) in self.servers:
+                tcp = 14 + (frame[14] & 0x0f) * 4
+                if struct.unpack('!H', frame[tcp + 2:tcp + 4])[0] == self.port:
+                    payload = frame[tcp + (frame[tcp + 12] >> 4) * 4:14 + struct.unpack('!H', frame[16:18])[0]]
+                    if payload[:2] != b'\x16\x03':
+                        continue  # the rest of a connection
+                    mode = 'tunnel'
+            self.seen[mode].setdefault(source, where)
+
+    def compare(self):
+        """The problems: an address of one mode in the other, as the source of a frame or inside one."""
+        direct, tunneled = self.seen['direct'], self.seen['tunnel']
+        problems = [f'{source} is in direct traffic ({direct[source]}) and in tunnel traffic ({tunneled[source]})'
+                    for source in sorted(direct.keys() & tunneled.keys())]
+        problems += [f'DHCP client ID {client.hex()} is in both' for client in self.clients['direct'] & self.clients['tunnel']]
+        # An IP address that the computer had in the other mode, asked for again. Every boot has a new DHCP server that
+        # starts with the same addresses: one from an earlier boot counts only if this mode never had it.
+        for where, source, wanted, here, ever in self.asked:
+            own, other = (direct, tunneled) if source in direct else (tunneled, direct)
+            holders = here & other.keys() or (set() if ever & own.keys() else ever & other.keys())
+            problems += [f'{where}: {source} asks for {address(wanted)}, which {holder} had' for holder in sorted(holders)]
+        only = {'direct': direct.keys() - tunneled.keys(), 'tunnel': tunneled.keys() - direct.keys()}
+        # Not the factory address of a simulated radio: 2 and five zeros are in many frames by chance.
+        forms = {mode: {form: text for text in addresses if not text.endswith(':00:00:00:00') for form in address_forms(text)}
+                 for mode, addresses in only.items()}
+        for path, others in self.paths:
+            for number, frame in enumerate(frames(path), 1):
+                source = mac(frame[6:12])
+                for mode, other in (('direct', 'tunnel'), ('tunnel', 'direct')):
+                    if source in only[mode]:
+                        problems += [f'{path.name} frame {number} from {source} ({mode}) contains {text} ({other})'
+                                     for form, text in forms[other].items() if form in frame]
+        return problems
+
+
 def analyze(path, port, secrets, after=0, servers=(SERVER_IP,)):
     """Classify every frame the guest sent after frame number `after`. Returns (stats, unexpected, guest MACs)."""
     stats, unexpected, sources = collections.Counter(), [], set()
@@ -1465,7 +1792,7 @@ def main():
     results, failed = {}, False
     secrets = [b'leaktest', keys['uuid'].encode()]
     # Captures in order; the boots after "runtime-set" each start a new machine.
-    silent = ('boot-masked', 'boot-damaged', 'boot-half-off')
+    silent = ('boot-masked', 'boot-damaged', 'boot-half-off', 'boot-refused')
     try:
         # Boot 1: the installed system, tunneled from power-on.
         guest.start('boot1', 'boot1')
@@ -1556,6 +1883,24 @@ def main():
         run_job('load', LOAD, 1200)
         wifi_off = run_job('wifi-off', WIFI_OFF)
         guest.stop()
+        # The addresses of the card, over every way to turn the tunnel on and off.
+        guest.start('addresses', 'addresses')
+        run_job('addresses', ADDRESSES, 1200)
+        guest.stop()
+        guest.start('identifiers', 'identifiers')
+        run_job('identifiers', IDENTIFIERS, 1200)
+        time.sleep(45)  # it suspends and resumes
+        guest.stop()
+        guest.start('boot-link', 'boot-link')
+        run_job('boot-link-ready', READY, 300)
+        run_job('boot-link', EARLY_LINK)
+        guest.stop()
+        # The card keeps its factory address: not one frame.
+        guest.start('boot-refused', 'boot-refused')
+        run_silent_job('boot-refused-no-network', REFUSED)
+        guest.end_capture('boot-refused')
+        run_job('boot-refused-accepted', ACCEPTED)
+        guest.stop()
     finally:
         if guest.process and guest.process.poll() is None:
             guest.command('quit')
@@ -1585,6 +1930,26 @@ def main():
         for number, problem in problems[:20]:
             failed = True
             print(f'  UNEXPECTED frame {number}: {problem}')
+
+    use = AddressUse(port, (SERVER_IP, remote))
+    for path in sorted(work.glob('all-*.pcap'), key=lambda path: path.stat().st_mtime):
+        use.add(path)
+    for job_log, path in ((wifi, work / 'share/wifi.pcap'), (wifi_off, work / 'share/wifi-off.pcap')):
+        use.add(path, ipaddress.IPv4Network('10.77.0.0/24'), re.findall(r'^AP ([0-9a-f:]+)$', job_log, re.M))
+    problems = use.compare()
+    results['addresses'] = {**{mode: seen for mode, seen in use.seen.items()}, 'problems': problems}
+    print(f'all captures: {len(use.seen["direct"])} addresses in direct traffic, {len(use.seen["tunnel"])} in tunnel traffic, '
+          f'{len(use.seen["direct"].keys() & use.seen["tunnel"].keys())} in both, {len(problems)} problems')
+    for problem in problems[:20]:
+        print('  UNEXPECTED:', problem)
+    # What the guest itself said it used: the captures must have all of them, on the right side.
+    logs = ''.join((work / f'share/jobs/{name}.sh.log').read_text() for name in ('addresses', 'identifiers', 'boot-link', 'boot-refused-accepted'))
+    for word, mode in (('DIRECT', 'direct'), ('TUNNELED', 'tunnel')):
+        missing = set(re.findall(rf'^{word} ([0-9a-f:]+)$', logs, re.M)) - use.seen[mode].keys()
+        if missing:
+            problems.append(missing)
+            print(f'  UNEXPECTED: not found in {mode} traffic: {missing}')
+    failed |= bool(problems)
 
     boot_macs = []
     # "set-remote" moves from one server address to the other; the captures after it have the second.

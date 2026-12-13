@@ -752,6 +752,20 @@ for unit, warns in (('dhcpcd@eth0.service', True), ('wpa_supplicant-wired@eth0.s
             patch.object(tunnel, 'loaded_tables', return_value={('inet', 'arche_tunnel')}), patch.object(tunnel, 'active', return_value=False), \
             patch.object(tunnel, 'blocks_everything', return_value=False), patch.object(tunnel, 'kill_switch_state', return_value=True):
         assert (f'{unit} running' in run_cli('status')[1]) == warns, unit
+# A running Xray is no proof of a connection, and a kernel without IPv6 is not "ON".
+for carrier, ipv6, code, lines in (('1\n', None, 0, ('Xray is running (xray0, arche-tunnel.service). This does not show whether the server answers;',
+                                                     '"arche-tunnel test"', 'IPv6:        not in this kernel\n')),
+                                   ('1\n', '1\n', 0, ('IPv6:        off on physical interfaces\n',)), ('1\n', '0\n', 0, ('IPv6:        ON\n',)),
+                                   ('0\n', '1\n', 1, ('Tunnel:      DOWN: Xray is not running',))):
+    files = {Path('/sys/class/net/xray0/carrier'): carrier, tunnel.IPV6_OFF: ipv6}
+    with patch.object(tunnel, 'require_root'), patch.object(tunnel, 'configured_server', return_value=server), \
+            patch.object(tunnel, 'loaded_tables', return_value={('inet', 'arche_tunnel')}), patch.object(tunnel, 'active', return_value=True), \
+            patch.object(tunnel, 'running_managers', return_value=[]), patch.object(tunnel, 'unlimited_containers', return_value=False), \
+            patch.object(tunnel, 'blocks_everything', return_value=False), patch.object(tunnel, 'kill_switch_state', return_value=True), \
+            patch.object(tunnel, '_read', side_effect=files.get), patch.object(Path, 'exists', return_value=True), \
+            patch.object(Path, 'read_text', return_value=''):
+        result, out, err = run_cli('status')
+        assert result == code and all(line in out for line in lines), (result, out)
 
 print('Tunnel share links, configuration, kill switch and units passed')
 sys.exit(0)

@@ -69,6 +69,7 @@ STOPPED = Path('/run/arche-tunnel.stopped')
 NETWORK_SERVICES = ('systemd-networkd.service', 'systemd-resolved.service', 'systemd-timesyncd.service', 'iwd.service')
 # They start those services again whenever a program looks up a name or asks for the state of the network.
 NETWORK_SOCKETS = ('systemd-networkd*.socket', 'systemd-resolved*.socket')
+IPV6_OFF = Path('/proc/sys/net/ipv6/conf/default/disable_ipv6')
 CONTAINER_SERVICES = ('containerd.service', 'docker.service')
 SYSTEM_UNITS = Path('/etc/systemd/system')
 MAX_INPUT = 65536
@@ -1005,12 +1006,15 @@ def command_status(args):
     else:
         print('Kill switch: NOT ACTIVE. Traffic can leave this machine outside the tunnel!')
         print('             Run "systemctl restart arche-kill-switch" or take the network down.')
-    if not blocked:
-        print(f'Tunnel:      {"up" if tunnel else "DOWN (nothing gets through until it reconnects)"} ({TUN}, arche-tunnel.service)')
+    if not blocked and tunnel:
+        print(f'Tunnel:      Xray is running ({TUN}, arche-tunnel.service). This does not show whether the server answers;')
+        print('             run "arche-tunnel test" to check the connection.')
+    elif not blocked:
+        print(f'Tunnel:      DOWN: Xray is not running ({TUN}, arche-tunnel.service). Nothing gets through until it runs.')
     if server:
         print(f'Server:      {server["address"]}:{server["port"]} (VLESS REALITY, cover site {server["server_name"]})')
-    ipv6 = Path('/proc/sys/net/ipv6/conf/default/disable_ipv6')
-    print(f'IPv6:        {"off on physical interfaces" if ipv6.exists() and ipv6.read_text().strip() == "1" else "ON"}')
+    ipv6 = _read(IPV6_OFF)
+    print(f'IPv6:        {"not in this kernel" if ipv6 is None else "off on physical interfaces" if ipv6.strip() == "1" else "ON"}')
     for path in files:
         print(f'Missing:     /{path}')
     others = running_managers()

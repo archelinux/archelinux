@@ -258,11 +258,12 @@ assert 'meta mark set 0x5ac31e07 meta priority set 5ac3:1e00' in rules.split('ta
 for family in tunnel.FAMILIES:
     assert rules.index(f'delete table {family} arche_tunnel') < rules.index(f'table {family} arche_tunnel {{')
 assert 'flush ruleset' not in rules and 'ip6' not in rules
-# Without DHCP, ARP and EAPOL (while "set" switches over), and with no server at all.
+# Nothing leaves while "set" switches over, and with no server at all.
 quiet = tunnel.kill_switch(server, 968, 976, MARK, local=False)
 assert [line for line in accepts(rules) if line not in accepts(quiet)] == [
     'meta nfproto ipv4 meta skuid 976 udp sport 68 udp dport 67 accept',
     'meta skuid 0 ether type 0x888e accept', 'meta mark 0x5ac31e07 meta priority 5ac3:1e00 ether type arp accept',
+    'meta mark 0x5ac31e07 meta priority 5ac3:1e00 ip daddr 203.0.113.7 tcp dport 443 accept',
     'meta skuid 976 udp sport 68 udp dport 67 accept']
 closed = tunnel.BLOCK_ALL
 assert '203.0.113.7' not in closed and 'udp dport 67' not in closed and 'skuid' not in closed and 'ether type arp' not in closed
@@ -741,11 +742,19 @@ with patch.object(tunnel, 'require_root'), patch.object(tunnel, 'configured', re
 with patch.object(tunnel, 'require_root'), patch.object(tunnel, 'configured', return_value=True), \
         patch.object(tunnel, 'stored_server', return_value=server), patch.object(tunnel, 'configure', return_value=True) as configure, \
         patch.object(tunnel, 'uids', return_value=(968, 976)), patch.object(tunnel, 'packet_mark', return_value=(7, 9)), \
-        patch.object(tunnel, 'load_rules', loaded.append), \
+        patch.object(tunnel, 'load_rules', loaded.append), patch.object(tunnel, 'listed', return_value=[]) as listed, \
         patch.object(tunnel, 'run', side_effect=lambda *command, **kwargs: commands.append(command)):
+    # "set" was interrupted before it stopped the network services.
+    listed.return_value = ['systemd-networkd.service']
+    code, _, err = run_cli('apply', '--boot')
+    assert code == 1 and err == 'arche-tunnel: "arche-tunnel set" did not finish; blocking all network traffic. Run it again.\n', err
+    assert not commands and loaded == [tunnel.kill_switch(server, 968, 976, (7, 9), local=False)] and not tunnel.ADDRESSES.exists()
+    listed.return_value = []
+    loaded.clear()
+    configure.reset_mock()
     assert run_cli('apply', '--boot')[0] == 0
     configure.assert_called_once_with(Path('/'), server, renew_mark=True)
-    # Rules without DHCP first, until no card has an old address.
+    # Closed rules first, until no card has an old address.
     assert commands == [('nft', '-f', '/etc/arche-tunnel/kill-switch.nft')] and loaded == [tunnel.kill_switch(server, 968, 976, (7, 9), local=False)]
     assert tunnel.ADDRESSES.read_text() == 'ready\n'
     commands.clear()
@@ -862,6 +871,7 @@ class Computer:
         self.cards = {}
         self.direct, self.tunneled = set(), set()
         self.tables, self.configured, self.networkd, self.marked = 'none', False, False, set()
+        self.settings, self.named = 'own', set()  # of systemd-networkd, and the addresses that used the tunnel with the host name
         self.steps, self.stop_at = 0, 0
         for name, card in cards.items():
             self.plug(name, card)
@@ -903,6 +913,8 @@ class Computer:
                 self.direct.add(card['address'])
             elif card['up'] and self.tables == 'loaded':
                 self.tunneled.add(card['address'])
+                if self.networkd and self.settings == 'own':
+                    self.named.add(card['address'])
 
     def step(self):
         self.steps += 1
@@ -956,7 +968,7 @@ class Computer:
 
     def start_networkd(self):
         code = run_cli('guard', 'systemd-networkd')[0]
-        self.networkd = not code
+        self.networkd, self.settings = not code, 'tunnel' if self.configured else 'own'
         self.bring_up()
         return code
 
@@ -988,6 +1000,7 @@ class Computer:
                 'packet_mark': lambda root: MARK, 'kill_switch_state': lambda server: self.tables != 'none', 'in_chroot': lambda: False,
                 'loaded_tables': lambda: {('inet', tunnel.TABLE)} if self.tables != 'none' else set(), 'xray_replaced': lambda: False,
                 'blocks_everything': lambda: self.tables == 'blocked', 'check_network_files': lambda root: None, 'require_root': lambda: None,
+                'listed': lambda *_: ['systemd-networkd.service'] if self.networkd else [],
                 'active': lambda unit: False, 'enabled': lambda unit: True, 'running_managers': list, 'enabled_managers': list,
                 'unlimited_containers': lambda: False, 'permanent_address': lambda name: self.cards[name].get('permanent', self.cards[name]['factory'])}.items():
             stack.enter_context(patch.object(tunnel, name, value))
@@ -1014,6 +1027,7 @@ def computer(cards=CARDS):
 
 def check(made, history):
     assert not made.direct & made.tunneled, (history, made.direct & made.tunneled)
+    assert not made.named, (history, made.named)
 
 
 made = computer()

@@ -943,13 +943,16 @@ test "$(mac)" != 02:aa:bb:cc:dd:01
 arche-tunnel off; direct
 test "$(mac)" = ''' + FACTORY_MAC + r'''
 # "set", killed when the kill switch is loaded, while systemd-networkd still runs with the host name and the old
-# address. A package upgrade or a restart of the unit does not let that address out.
+# address. A package upgrade or a restart of the unit lets neither out.
 killed systemctl daemon-reload arche-tunnel set $remote
 before=$(mac)
 test "$before" = ''' + FACTORY_MAC + r'''
-arche-tunnel apply
-test "$(mac)" != "$before"
-systemctl restart arche-kill-switch.service
+fail arche-tunnel apply
+arche-tunnel status > /tmp/status.log || true
+grep 'does not match the configuration' /tmp/status.log
+fail curl -sS --max-time 5 --interface $nic http://1.1.1.1/
+networkctl renew $nic || true
+systemctl restart arche-kill-switch.service || true
 sleep 5
 arche-tunnel set $remote
 tunneled
@@ -1942,6 +1945,12 @@ def main():
           f'{len(use.seen["direct"].keys() & use.seen["tunnel"].keys())} in both, {len(problems)} problems')
     for problem in problems[:20]:
         print('  UNEXPECTED:', problem)
+    # Nor may a tunnel address send anything of direct traffic, such as the host name, before it is used with the tunnel.
+    own = (FACTORY_MAC, '02:aa:bb:cc:dd:', '02:00:00:00:')  # the card, the addresses that the jobs set, the simulated radios
+    unknown = {source: where for source, where in use.seen['direct'].items() if not source.startswith(own)}
+    if unknown:
+        problems.append(unknown)
+        print(f'  UNEXPECTED: direct traffic from addresses that neither the card nor the user has: {unknown}')
     # What the guest itself said it used: the captures must have all of them, on the right side.
     logs = ''.join((work / f'share/jobs/{name}.sh.log').read_text() for name in ('addresses', 'identifiers', 'boot-link', 'boot-refused-accepted'))
     for word, mode in (('DIRECT', 'direct'), ('TUNNELED', 'tunnel')):

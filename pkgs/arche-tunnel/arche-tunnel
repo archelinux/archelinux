@@ -320,9 +320,9 @@ def packet_mark(root, renew=False):
 def kill_switch(server, xray_uid, network_uid, marks, local=True):
     """nftables rules. nft -f applies the file as one transaction.
 
-    server None blocks everything but loopback. local False also blocks DHCP,
-    ARP and EAPOL, while the interfaces still have their old addresses and network
-    services may run with other settings."""
+    server None blocks everything but loopback. With local False nothing leaves
+    either: for the time in which the interfaces still have their old addresses and
+    network services may run with other settings."""
     header = '\n'.join(f'table {family} {TABLE}\ndelete table {family} {TABLE}' for family in FAMILIES)
     if server:
         address, port = server['address'], server['port']
@@ -336,7 +336,7 @@ def kill_switch(server, xray_uid, network_uid, marks, local=True):
         inside = (f'\t\t# Xray\'s connections never go into the tunnel, which is Xray itself.\n'
                   f'\t\toifname "{TUN}" meta skuid {xray_uid} drop\n'
                   f'\t\toifname "{TUN}" {to_server} ct mark {mark} drop\n')
-        egress = f'\t\t{signed} {to_server} accept\n'
+        egress = ''
         arp = f'\t\t{sign}\n'
     else:
         inside = output = egress = arp = ''
@@ -345,7 +345,8 @@ def kill_switch(server, xray_uid, network_uid, marks, local=True):
                   '\t\t# only matches in this network namespace. A macvtap interface, which virtual machines use,\n'
                   '\t\t# does send as root; the rule for virtual interfaces above drops EAPOL there.\n'
                   '\t\tmeta skuid 0 ether type 0x888e accept\n'
-                  f'\t\t{signed} ether type arp accept\n') + egress
+                  f'\t\t{signed} ether type arp accept\n'
+                  f'\t\t{signed} {to_server} accept\n')
         output += ('\t\t# DHCPv4 renewals from systemd-networkd.\n'
                    f'\t\tmeta nfproto ipv4 meta skuid {network_uid} udp sport 68 udp dport 67 accept\n')
         egress += ('\t\t# DHCPv4 from systemd-networkd: renewals, and its first requests, which use a packet socket.\n'
@@ -759,9 +760,9 @@ def turn_on(root, server):
     """Returns the services that did not start and the network managers that were stopped."""
     with lock():
         # The kill switch goes first, before anything else changes. It starts
-        # without DHCP, ARP and EAPOL: network services still running with their old
-        # settings could renew a lease with the host name, and nothing should tie
-        # the old address to the new one.
+        # closed: network services still running with their old settings could
+        # renew a lease with the host name, and nothing should tie the old address
+        # to the new one.
         configure(root, server)
         load_rules(kill_switch(server, *uids(root), packet_mark(root), local=False))
         ADDRESSES.unlink(missing_ok=True)
@@ -949,6 +950,9 @@ def apply(args):
     live = args.boot or not in_chroot() and ('inet', TABLE) in loaded_tables()
     if live and 'ready' not in (_read(ADDRESSES) or ''):  # the computer starts, or "set" was interrupted: like "set", addresses first
         load_rules(kill_switch(server, *uids(root), packet_mark(root), local=False))
+        if listed('active,activating,reloading', *NETWORK_SERVICES, *OTHER_PATTERNS):  # with their old settings, such as the host name
+            print('arche-tunnel: "arche-tunnel set" did not finish; blocking all network traffic. Run it again.', file=sys.stderr)
+            return 1
         renew_addresses()
     if args.boot:
         run('nft', '-f', str(root / KILL_SWITCH))
@@ -1139,7 +1143,10 @@ def kill_switch_state(server):
     if egress.get('hook') != 'egress' or egress.get('policy') != 'drop':
         return False
     listing = subprocess.run(['nft', 'list', 'chain', 'inet', TABLE, 'output'], capture_output=True, text=True, check=False).stdout
-    return server is None or f'ip daddr {server["address"]} tcp dport {server["port"]}' in listing
+    # Not in the egress chain while "set" is at work.
+    egress = subprocess.run(['nft', 'list', 'chain', 'netdev', TABLE, 'egress'], capture_output=True, text=True, check=False).stdout
+    to_server = server and f'ip daddr {server["address"]} tcp dport {server["port"]}'
+    return server is None or to_server in listing and to_server in egress
 
 
 def configured_server(root):

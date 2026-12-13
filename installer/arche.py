@@ -289,7 +289,8 @@ TUNNEL = live_tunnel()
 
 
 def tunnel_refusal(script, silent):
-    """Why an installation without questions would lose the tunnel of the live system, or use the network without it."""
+    """Why the new system would not get the tunnel of the live system, or an installation without questions would use
+    the network without it."""
     if not shutil.which('arche-tunnel'):
         return None
     status = tunnel_command('status')
@@ -298,8 +299,10 @@ def tunnel_refusal(script, silent):
     if script != 'guided':
         return (f'This live system has a tunnel, and the "{script}" script would install a system without one.\n'
                 'Run arche-install without this script, or restart the computer to install without a tunnel.')
-    if silent and (not TUNNEL['summary'] or status.stdout.startswith('Kill switch: BLOCKING EVERYTHING')):
-        return ('The tunnel configuration of this live system is damaged, so the new system would have no tunnel.\n'
+    if (status.stdout.startswith('Kill switch: BLOCKING EVERYTHING') or 'does not match the configuration' in status.stdout
+            or not re.search('^Server: ', status.stdout, re.M)):
+        traffic = 'Traffic goes out directly.' if goes_direct(status) else 'Everything outside the tunnel is blocked.'
+        return (f'The tunnel of this live system is damaged or half removed. {traffic}\n'
                 'Run "arche-tunnel set" again, or restart the computer to install without a tunnel.')
     if silent and TUNNEL['direct']:
         return ('A tunnel is configured, but it is NOT on: this live system uses the network directly.\n'
@@ -322,7 +325,7 @@ def start_live_tunnel(link):
     TUNNEL['direct'] = goes_direct(tunnel_command('status'))
     if started.returncode:
         problem = 'The tunnel did not start: ' + tunnel_error(started)
-        state = TUNNEL_DIRECT if TUNNEL['direct'] else 'Nothing leaves this system outside the tunnel.'
+        state = TUNNEL_DIRECT if TUNNEL['direct'] else 'The kill switch still blocks everything outside the tunnel.'
         return problem if state in problem else f'{problem}\n{state}'
     if tunnel_command('test', '--wait', '45').returncode:
         return ('No connection through the tunnel. Everything else stays blocked.\n'

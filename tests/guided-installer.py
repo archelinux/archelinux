@@ -644,8 +644,12 @@ for error, rules, said in (
          'The tunnel did not start: the kill switch did not load:\nError\nThe tunnel is NOT on. Traffic goes out directly.'),
         ('arche-tunnel: the generated kill switch does not load:\nError\n', 'Kill switch: OFF.',
          'The tunnel did not start: the generated kill switch does not load:\nError\nThe tunnel is NOT on. Traffic goes out directly.'),
-        ('arche-tunnel: cannot stop it.\n', 'Kill switch: ACTIVE.',
-         'The tunnel did not start: cannot stop it.\nNothing leaves this system outside the tunnel.')):
+        # Another server, and its rules do not load: the old ones still block.
+        ('arche-tunnel: the kill switch did not load:\nError\nThe kill switch still blocks everything outside the tunnel. Run "arche-tunnel set" again.\n',
+         'Kill switch: ACTIVE.', 'The tunnel did not start: the kill switch did not load:\nError\nThe kill switch still blocks everything outside '
+         'the tunnel. Run "arche-tunnel set" again.'),
+        ('arche-tunnel: cannot read it.\n', 'Kill switch: ACTIVE.',
+         'The tunnel did not start: cannot read it.\nThe kill switch still blocks everything outside the tunnel.')):
     inputs[:] = [link]
     notices.clear()
     arche.TUNNEL.update(link=None, summary=None, connected=False, direct=False)
@@ -666,16 +670,28 @@ with patch('archinstall.arche.subprocess.run') as run, patch('archinstall.arche.
 arche.TUNNEL['direct'] = False
 # Installing without questions never loses the tunnel of the live system.
 with patch('archinstall.arche.shutil.which', return_value='/usr/bin/arche-tunnel'), patch('archinstall.arche.subprocess.run') as run:
-    for code, script, silent, stored, refused in (
-            ('BLOCKING EVERYTHING', 'guided', True, {'summary': summary}, 'damaged'), (3, 'minimal', True, {}, None), (3, 'guided', True, {}, None), (0, 'guided', True, {'summary': summary}, None),
-            (1, 'guided', True, {'summary': summary}, None), (0, 'minimal', False, {'summary': summary}, 'without one'),
-            (0, 'only_hd', True, {'summary': summary}, 'without one'), (2, 'guided', True, {'summary': None}, 'damaged'),
-            (2, 'guided', False, {'summary': None}, None), (2, 'guided', True, {'summary': summary, 'direct': True}, 'NOT on')):
-        blocked = code == 'BLOCKING EVERYTHING'
-        run.return_value = subprocess.CompletedProcess([], 2 if blocked else code, f'Kill switch: {code}. ' if blocked else '', '')
+    good = f'Kill switch: ACTIVE. Nothing leaves.\nServer:      {summary}\n'
+    other = f'Kill switch: ACTIVE. Nothing leaves.\n             It does not match the configuration, which changed.\nServer:      {summary}\n'
+    blocked = 'Kill switch: BLOCKING EVERYTHING. Nothing leaves this machine, and there is no tunnel.\n'
+    direct = f'Kill switch: NOT ACTIVE. Traffic can leave\nServer:      {summary}\n'
+    damaged = 'The tunnel of this live system is damaged or half removed. '
+    for code, output, script, silent, stored, refused in (
+            (3, 'Kill switch: OFF.', 'minimal', True, {}, None), (3, 'Kill switch: OFF.', 'guided', True, {}, None),
+            (0, good, 'guided', True, {'summary': summary}, None), (1, good, 'guided', True, {'summary': summary}, None),
+            (0, good, 'guided', False, {'summary': summary}, None),
+            (0, good, 'minimal', False, {'summary': summary}, 'without one'), (0, good, 'only_hd', True, {'summary': summary}, 'without one'),
+            # Damaged, or "off" was interrupted: with or without questions, the new system would have no tunnel.
+            *((2, blocked + server_line, 'guided', silent, {'summary': found}, damaged + 'Everything outside the tunnel is blocked.')
+              for silent in (True, False) for server_line, found in (('', None), (f'Server:      {summary}\n', summary))),
+            *((2, 'Kill switch: ACTIVE.\n', 'guided', silent, {}, damaged + 'Everything outside the tunnel is blocked.') for silent in (True, False)),
+            *((2, 'Kill switch: NOT ACTIVE.\n', 'guided', silent, {}, damaged + 'Traffic goes out directly.') for silent in (True, False)),
+            (2, other, 'guided', False, {'summary': summary}, damaged + 'Everything outside the tunnel is blocked.'),
+            # The menu shows this one, and the new system gets the tunnel.
+            (2, direct, 'guided', True, {'summary': summary, 'direct': True}, 'NOT on'), (2, direct, 'guided', False, {'summary': summary, 'direct': True}, None)):
+        run.return_value = subprocess.CompletedProcess([], code, output, '')
         with patch.dict(arche.TUNNEL, stored):
             refusal = arche.tunnel_refusal(script, silent)
-        assert refused in refusal if refused else refusal is None, (code, script, silent, refusal)
+        assert refused in refusal if refused else refusal is None, (code, output, script, silent, refusal)
 with patch('archinstall.arche.shutil.which', return_value=None):
     assert arche.tunnel_refusal('minimal', True) is None
 # main.py asks before it does anything else.

@@ -35,6 +35,63 @@ scripted. Slow machines may require increasing that boot allowance.
 The test exercises virtual hardware, not proprietary NVIDIA/CUDA driver loading,
 physical Wi-Fi, suspend/resume, or the BIOS installation path.
 
+## Tunnel leak test
+
+Build the `xray` and `arche-tunnel` packages into a directory, then build a
+minimal installed system with the tunnel configured. This step needs Arch Linux
+(pacstrap) as root, for example in a privileged Arch container:
+
+```sh
+sudo bash tests/qemu/tunnel-image.sh REPO_DIR out/tunnel-image
+sudo python3 tests/qemu/tunnel-leak.py out/tunnel-image REPO_DIR --work out/tunnel-leak
+```
+
+The leak test runs an Xray VLESS+REALITY server on the host. The guest reaches it
+on its own network at 10.0.2.2 and, in one boot, at another address of the host
+that is behind the default gateway (QEMU's user-mode network is the router). The
+test records every frame of the guest's network device from power-on with QEMU's
+filter-dump. The captures cover:
+
+- DNS, connections, ping, IPv6, raw packet sockets, a stopped and a killed Xray,
+  and network restarts
+- repeated `nftables.service` restarts with a `flush ruleset` configuration
+  while traffic tries to leave
+- a neighbor on the local network that sends ARP, ICMP, TCP, UDP, IGMP and IPv6
+  router advertisements to the guest, and tries to route through it
+- containers behind a bridge with a Docker-like accept-all firewall, a bridged
+  physical interface, macvlan, ipvlan and macvtap, with forged EAPOL, DHCP, ARP
+  and marked frames
+- a neighbor that uses a bridge with the physical interface in it as a router,
+  while a container on that bridge must keep its connection
+- Docker and Podman containers, also on the host's network, that try AF_XDP
+  sockets, 32-bit system calls and io_uring
+- simulated Wi-Fi (mac80211_hwsim), recorded at the access point, with a new
+  address after iwd restarts, and with the WPA handshake sent by the driver and
+  through a packet socket
+- refused package removal, upgrades of `arche-tunnel` and `xray`,
+  `arche-tunnel off`, and `set` while the normal network is running and while the
+  computer is busy
+- `off` and `set` interrupted at several points and run again, and a program that
+  starts systemd-networkd in between
+- the MAC addresses: `off` twice and then `set`, an interrupted `off` run again and
+  then `set`, an address that the user set before `set`, a `.link` file that comes
+  before the one of the tunnel, a card that is plugged in again, a card that refuses
+  a new address, and suspend
+- boots with `nftables.service` enabled, with the rules file missing, with the
+  kill switch masked, with a damaged configuration and with an interrupted
+  `arche-tunnel off`; the last three must not send a single frame, while a
+  neighbor's requests show that the capture records
+
+It fails if the guest sends anything except ARP for its own address, DHCPv4 with
+nothing but the options of the RFC 7844 anonymity profile, or REALITY connections
+to the tunnel server, or if the host name or machine ID appear in any frame. At the
+end it compares the addresses in all captures: no MAC address, no IPv6 address made
+from one and no DHCP client ID may be in both direct and tunnel traffic. After
+`arche-tunnel off`, direct traffic is captured as a control: forged frames, AF_XDP,
+DNS and plain connections must work and each kind must be reported as a leak. The
+server needs internet access. Captures and `results.json` stay in the work
+directory.
+
 ## Acceptance record — 2026-11-11
 
 The final fresh-disk run used out/rc5/archelinux-2026.11.10-x86_64.iso and

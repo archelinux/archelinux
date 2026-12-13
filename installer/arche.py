@@ -1,12 +1,13 @@
 """Archelinux choices for the archinstall guided workflow."""
 from configparser import ConfigParser
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 
 from archinstall.lib.log import logger
-from archinstall.lib.menu.helpers import Selection
+from archinstall.lib.menu.helpers import Input, Loading, Notify, Selection
 from archinstall.tui.menu_item import MenuItem, MenuItemGroup
 from archinstall.tui.result import ResultType
 
@@ -140,6 +141,7 @@ def installation_review(config):
                   'Kernels: ' + ', '.join(config.kernels),
                   'Always installed: ' + ', '.join(ALWAYS_INSTALLED),
                   'Software: ' + (', '.join(config.arche_tools) or 'none')])
+    lines.append(tunnel_summary(config))
     lines.append(f'Hostname: {config.hostname}   Time zone: {config.timezone}')
     for settings in (config.auth_config, config.network_config, config.bootloader_config, config.profile_config,
                      config.locale_config, config.swap, config.app_config):
@@ -238,6 +240,135 @@ async def select_tools(preset):
     if result.type_ == ResultType.Reset:
         return []
     return result.get_values() if result.type_ == ResultType.Selection else preset
+
+
+# The share link holds the server's secrets. It lives only in this process: never
+# in ArchConfig, the saved configuration, the debug log or a command line.
+TUNNEL_CONFIG = Path('/etc/xray/arche.json')
+TUNNEL_HEADER = """Everything goes through your own Xray server, from the first boot on.
+Optional. Leave the field empty for a normal connection.
+
+Takes a vless:// link with REALITY and an IPv4 address. Until you enter one,
+this live system uses the network directly."""
+TUNNEL_ON_HEADER = """The tunnel is on. Leave the field empty to keep it, or enter a vless:// link
+with REALITY and an IPv4 address for another server.
+
+To install without a tunnel, restart the computer."""
+TUNNEL_DIRECT_HEADER = """The tunnel is NOT on: this live system uses the network directly. The new
+system gets the tunnel. Enter a vless:// link to try again, or leave the field
+empty to go on like this.
+
+To install without a tunnel, restart the computer."""
+TUNNEL_DIRECT = 'The tunnel is NOT on. Traffic goes out directly.'
+TUNNEL_FILES = [str(TUNNEL_CONFIG), '/etc/arche-tunnel/kill-switch.nft', '/etc/systemd/network/']
+
+
+def tunnel_command(*args, link=None):
+    return subprocess.run(['arche-tunnel', *args], input=link, capture_output=True, text=True, check=False)
+
+
+def tunnel_error(result):
+    return result.stderr.strip().removeprefix('arche-tunnel: ')
+
+
+def goes_direct(status):
+    """Whether the rules that are loaded let traffic go around the tunnel, from "arche-tunnel status"."""
+    return not status.stdout.startswith(('Kill switch: ACTIVE', 'Kill switch: BLOCKING EVERYTHING'))
+
+
+def live_tunnel():
+    """The tunnel that the live system already uses. Turned on in the shell before the first connection, it
+    keeps the whole installation off the local network; the new system gets the same one."""
+    status = tunnel_command('status') if TUNNEL_CONFIG.exists() else None
+    server = re.search(r'^Server: +(.+)$', status.stdout, re.M) if status else None
+    return {'link': None, 'summary': server and server[1], 'connected': bool(server) and status.returncode == 0,
+            'direct': bool(server) and goes_direct(status)}
+
+
+TUNNEL = live_tunnel()
+
+
+def tunnel_refusal(script, silent):
+    """Why the new system would not get the tunnel of the live system, or an installation without questions would use
+    the network without it."""
+    if not shutil.which('arche-tunnel'):
+        return None
+    status = tunnel_command('status')
+    if status.returncode == 3:  # no tunnel is configured
+        return None
+    if script != 'guided':
+        return (f'This live system has a tunnel, and the "{script}" script would install a system without one.\n'
+                'Run arche-install without this script, or restart the computer to install without a tunnel.')
+    if (status.stdout.startswith('Kill switch: BLOCKING EVERYTHING') or 'does not match the configuration' in status.stdout
+            or not re.search('^Server: ', status.stdout, re.M)):
+        traffic = 'Traffic goes out directly.' if goes_direct(status) else 'Everything outside the tunnel is blocked.'
+        return (f'The tunnel of this live system is damaged or half removed. {traffic}\n'
+                'Run "arche-tunnel set" again, or restart the computer to install without a tunnel.')
+    if silent and TUNNEL['direct']:
+        return ('A tunnel is configured, but it is NOT on: this live system uses the network directly.\n'
+                'Run "arche-tunnel set" again, or restart the computer to install without a tunnel.')
+    return None
+
+
+def check_tunnel_link(link):
+    """The reason why a link is refused. An empty field means no tunnel."""
+    if not link.strip():
+        return None
+    result = tunnel_command('check', '-', link=link.strip())
+    return (tunnel_error(result) or 'The link is not valid.') if result.returncode else None
+
+
+def start_live_tunnel(link):
+    """Turn on the kill switch and the tunnel in the live system; returns what went wrong."""
+    started = tunnel_command('set', '-', link=link)
+    # It can fail before its rules are loaded.
+    TUNNEL['direct'] = goes_direct(tunnel_command('status'))
+    if started.returncode:
+        problem = 'The tunnel did not start: ' + tunnel_error(started)
+        state = TUNNEL_DIRECT if TUNNEL['direct'] else 'The kill switch still blocks everything outside the tunnel.'
+        return problem if state in problem else f'{problem}\n{state}'
+    if tunnel_command('test', '--wait', '45').returncode:
+        return ('No connection through the tunnel. Everything else stays blocked.\n'
+                'Check the server and enter the link again, or restart the computer to install without a tunnel.')
+    return None
+
+
+async def select_tunnel(preset):
+    header = TUNNEL_HEADER if not TUNNEL['summary'] else TUNNEL_DIRECT_HEADER if TUNNEL['direct'] else TUNNEL_ON_HEADER
+    result = await Input(header=header, placeholder='vless://', password=True, allow_skip=True,
+                         validator_callback=check_tunnel_link).show()
+    link = result.get_value().strip() if result.type_ == ResultType.Selection and result.has_data() else ''
+    if not link:
+        return preset
+    # From here the live system is behind the kill switch, whether or not the tunnel connects; only if the rules
+    # could not be loaded, it is not.
+    TUNNEL.update(link=link, summary=tunnel_command('check', '-', link=link).stdout.strip(), connected=False)
+    outcome = await Loading(header='Starting the tunnel', data_callback=lambda: {'problem': start_live_tunnel(link)}).show()
+    problem = outcome.get_value()['problem']
+    TUNNEL['connected'] = problem is None
+    if problem:
+        await Notify(problem).show()
+    return TUNNEL['summary']
+
+
+def preview_tunnel(item):
+    """The inspector next to the main menu, in the form the other settings have."""
+    if not TUNNEL['summary']:
+        return 'value\noff'
+    state = ('on' if TUNNEL['connected'] else 'NOT on here, traffic goes out directly' if TUNNEL['direct'] else
+             'no connection, everything is blocked')
+    return '\n\n'.join([f'value\n{state}\n{TUNNEL["summary"].split()[0]}', 'files\n' + '\n'.join(TUNNEL_FILES),
+                        'packages\narche-tunnel\nxray', 'services\narche-kill-switch\narche-tunnel'])
+
+
+def tunnel_summary(config):
+    if not TUNNEL['summary']:
+        return 'Tunnel: off'
+    from archinstall.lib.models.network import NicType
+
+    manual = config.network_config and config.network_config.type == NicType.MANUAL
+    direct = '. NOT on in this live system: traffic goes out directly' if TUNNEL['direct'] else ''
+    return f'Tunnel: {TUNNEL["summary"]}{direct}' + ('. Wired and Wi-Fi use DHCP, not the manual addresses.' if manual else '')
 
 
 def normalize_tools(tools):
@@ -353,6 +484,8 @@ def package_plan(config):
         packages.append('nvidia-utils')
     if selected_browser(config):
         packages.append('xdg-utils')
+    if TUNNEL['summary']:
+        packages.append('arche-tunnel')
     return list(dict.fromkeys(packages))
 
 
@@ -493,8 +626,27 @@ def prepare_target(installation, config):
     installation.enable_service('paccache.timer')
     if 'arche-greeter' in packages:
         installation.enable_service('greetd.service')
-    if 'bluez' in packages:
+    # Bluetooth advertises the device to anyone nearby; with a tunnel it stays
+    # off until the user turns it on.
+    if 'bluez' in packages and not TUNNEL['summary']:
         installation.enable_service('bluetooth.service')
+    if TUNNEL['summary']:
+        configure_tunnel(target)
+
+
+def configure_tunnel(target):
+    """Write the tunnel and kill switch into the target so its first boot is tunneled."""
+    stage('Configuring', 'tunnel')
+    # The link goes through standard input: never on a command line, in the
+    # archinstall log or in the saved configuration.
+    if TUNNEL['link']:
+        command, link = ['arch-chroot', str(target), 'arche-tunnel', 'set', '--offline', '-'], TUNNEL['link']
+    else:
+        command, link = ['arche-tunnel', 'set', '--stored', '--root', str(target)], None
+    result = subprocess.run(command, input=link, capture_output=True, text=True, check=False)
+    if result.returncode:
+        # Not its error output: that can name the server, and this message ends up in install.log.
+        raise RuntimeError('arche-tunnel could not configure the tunnel on the new system.')
 
 
 def setup_network(installation, config):

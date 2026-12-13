@@ -51,6 +51,17 @@ fi
 if (parse_options --unattended --locked-accounts --disk /dev/fake --username arche) >/dev/null 2>&1; then
   echo 'Unattended mode accepted a missing erase confirmation' >&2; exit 1
 fi
+# Nor install a system without the tunnel that the live system has, whatever state that tunnel is in.
+for state in 0 1 2; do
+  arche-tunnel() { return "$state"; }
+  if (refuse_tunnel) 2> "$CHROOT/refused"; then
+    echo 'Unattended mode ignored the tunnel of the live system' >&2; exit 1
+  fi
+  grep -q 'This live system has a tunnel' "$CHROOT/refused"
+done
+arche-tunnel() { return 3; }
+refuse_tunnel
+grep -A3 '^main() {' airootfs/root/arche-install | grep -q '^  refuse_tunnel$'
 # A mounted child must stop partitioning before sfdisk can execute.
 lsblk() { printf '/dev/fake\n/dev/fake1\n'; }
 findmnt() { [[ $* == *'/dev/fake1'* ]]; }
@@ -90,6 +101,7 @@ for mode in copy fresh manual; do
   target="$CHROOT/network-$mode"
   PATH="$CHROOT/bin:$PATH" bash airootfs/usr/share/arche/install-network "$target" "$mode" "$live"
   test -f "$target/etc/tmpfiles.d/arche-resolved.conf"
+  test -f "$target/etc/systemd/system/systemd-networkd-wait-online.service.d/arche.conf"
   if [[ $mode == manual ]]; then
     test -z "$(find "$target/etc/systemd/network" -type f -print -quit)"
   else

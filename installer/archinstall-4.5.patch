@@ -460,7 +460,7 @@ index aa64aa5..68fc6f5 100644
  	result = await Selection[GfxDriver](
  		group,
 diff --git a/archinstall/lib/global_menu.py b/archinstall/lib/global_menu.py
-index e8e3cc8..73a3c6f 100644
+index e8e3cc8..5374206 100644
 --- a/archinstall/lib/global_menu.py
 +++ b/archinstall/lib/global_menu.py
 @@ -1,5 +1,7 @@
@@ -468,7 +468,7 @@ index e8e3cc8..73a3c6f 100644
 +from collections.abc import Callable
 +from typing import Any, override
  
-+from archinstall.arche import SHELLS, root_layout_error, select_shell, select_tools
++from archinstall.arche import SHELLS, preview_tunnel, root_layout_error, select_shell, select_tools, select_tunnel
  from archinstall.default_profiles.profile import GreeterType
  from archinstall.lib.applications.application_menu import ApplicationMenu
  from archinstall.lib.args import ArchConfig
@@ -587,11 +587,12 @@ index e8e3cc8..73a3c6f 100644
  class GlobalMenu(AbstractMenu[None]):
  	def __init__(
  		self,
-@@ -60,10 +165,28 @@ class GlobalMenu(AbstractMenu[None]):
+@@ -60,14 +165,39 @@ class GlobalMenu(AbstractMenu[None]):
  
  		super().__init__(self._item_group, config=arch_config, title=title)
  
-+		WORKBENCH.sections = [item for item in self._item_group.items if item.key in _EFFECTS or item.key == SpecialMenuKey.INSTALL.value]
++		WORKBENCH.sections = [item for item in self._item_group.items
++		                      if item.key in _EFFECTS or item.key == SpecialMenuKey.INSTALL.value or item.action is select_tunnel]
 +		WORKBENCH.target = self._target_disk
 +
 +	def _target_disk(self) -> str | None:
@@ -617,7 +618,17 @@ index e8e3cc8..73a3c6f 100644
  				action=self._select_archinstall_language,
  				preview_action=self._prev_archinstall_language,
  				key='archinstall_language',
-@@ -76,13 +199,13 @@ class GlobalMenu(AbstractMenu[None]):
+ 			),
++			# No key: the link must not enter the configuration.
++			MenuItem(
++				text='Tunnel',
++				action=select_tunnel,
++				preview_action=preview_tunnel,
++			),
+ 			MenuItem(
+ 				text=tr('Locales'),
+ 				value=LocaleConfiguration.default(),
+@@ -76,13 +206,13 @@ class GlobalMenu(AbstractMenu[None]):
  				key='locale_config',
  			),
  			MenuItem(
@@ -633,7 +644,7 @@ index e8e3cc8..73a3c6f 100644
  				action=self._select_disk_config,
  				preview_action=self._prev_disk_config,
  				mandatory=True,
-@@ -111,7 +234,7 @@ class GlobalMenu(AbstractMenu[None]):
+@@ -111,7 +241,7 @@ class GlobalMenu(AbstractMenu[None]):
  				key='kernels',
  			),
  			MenuItem(
@@ -642,7 +653,7 @@ index e8e3cc8..73a3c6f 100644
  				value=[],
  				action=select_firmware_optdeps,
  				preview_action=self._prev_firmware_optdeps,
-@@ -119,7 +242,7 @@ class GlobalMenu(AbstractMenu[None]):
+@@ -119,7 +249,7 @@ class GlobalMenu(AbstractMenu[None]):
  			),
  			MenuItem(
  				text=tr('Hostname'),
@@ -651,7 +662,7 @@ index e8e3cc8..73a3c6f 100644
  				action=select_hostname,
  				preview_action=self._prev_hostname,
  				key='hostname',
-@@ -136,6 +259,11 @@ class GlobalMenu(AbstractMenu[None]):
+@@ -136,6 +266,11 @@ class GlobalMenu(AbstractMenu[None]):
  				preview_action=self._prev_profile,
  				key='profile_config',
  			),
@@ -663,7 +674,7 @@ index e8e3cc8..73a3c6f 100644
  			MenuItem(
  				text=tr('Applications'),
  				action=self._select_applications,
-@@ -144,9 +272,9 @@ class GlobalMenu(AbstractMenu[None]):
+@@ -144,9 +279,9 @@ class GlobalMenu(AbstractMenu[None]):
  				key='app_config',
  			),
  			MenuItem(
@@ -675,7 +686,7 @@ index e8e3cc8..73a3c6f 100644
  				preview_action=self._prev_network_config,
  				key='network_config',
  			),
-@@ -158,7 +286,13 @@ class GlobalMenu(AbstractMenu[None]):
+@@ -158,7 +293,13 @@ class GlobalMenu(AbstractMenu[None]):
  				key='pacman_config',
  			),
  			MenuItem(
@@ -690,7 +701,7 @@ index e8e3cc8..73a3c6f 100644
  				action=self._select_additional_packages,
  				value=[],
  				preview_action=self._prev_additional_pkgs,
-@@ -172,7 +306,7 @@ class GlobalMenu(AbstractMenu[None]):
+@@ -172,7 +313,7 @@ class GlobalMenu(AbstractMenu[None]):
  				key='timezone',
  			),
  			MenuItem(
@@ -699,7 +710,7 @@ index e8e3cc8..73a3c6f 100644
  				action=select_ntp,
  				value=True,
  				preview_action=self._prev_ntp,
-@@ -216,10 +350,12 @@ class GlobalMenu(AbstractMenu[None]):
+@@ -216,10 +357,12 @@ class GlobalMenu(AbstractMenu[None]):
  			return item.has_value()
  
  		missing = set()
@@ -713,7 +724,7 @@ index e8e3cc8..73a3c6f 100644
  			)
  
  		# These greeters only show users with UID >= 1000 and have no manual login by default
-@@ -231,7 +367,7 @@ class GlobalMenu(AbstractMenu[None]):
+@@ -231,7 +374,7 @@ class GlobalMenu(AbstractMenu[None]):
  				problematic_greeters = {GreeterType.Sddm}
  				if any(p.default_greeter_type in problematic_greeters for p in profile_config.profile.current_selection):
  					missing.add(
@@ -722,7 +733,7 @@ index e8e3cc8..73a3c6f 100644
  					)
  
  		for item in self._item_group.items:
-@@ -279,7 +415,7 @@ class GlobalMenu(AbstractMenu[None]):
+@@ -279,7 +422,7 @@ class GlobalMenu(AbstractMenu[None]):
  		The options for the global menu are generated with a static text;
  		each entry of the menu needs to be updated with the new translation
  		"""
@@ -731,7 +742,7 @@ index e8e3cc8..73a3c6f 100644
  
  		for o in new_options:
  			if o.key is not None:
-@@ -505,7 +641,7 @@ class GlobalMenu(AbstractMenu[None]):
+@@ -505,7 +648,7 @@ class GlobalMenu(AbstractMenu[None]):
  		warnings: list[str] = []
  
  		if not isinstance(self._arch_config.network_config, NetworkConfiguration):
@@ -740,7 +751,7 @@ index e8e3cc8..73a3c6f 100644
  
  		return warnings
  
-@@ -517,23 +653,23 @@ class GlobalMenu(AbstractMenu[None]):
+@@ -517,23 +660,23 @@ class GlobalMenu(AbstractMenu[None]):
  
  		errors = ''
  		if missing := self._missing_configs():
@@ -787,7 +798,7 @@ index 8bb0520..8fcd0f2 100644
  		return text
  
 diff --git a/archinstall/lib/installer.py b/archinstall/lib/installer.py
-index f6b0b2b..2f69c52 100644
+index f6b0b2b..cd433f8 100644
 --- a/archinstall/lib/installer.py
 +++ b/archinstall/lib/installer.py
 @@ -157,7 +157,7 @@ class Installer:
@@ -949,7 +960,7 @@ index 53d3485..69917e0 100644
  		ret: bool = tui.run(confirm_abort)
  		if ret:
 diff --git a/archinstall/lib/models/bootloader.py b/archinstall/lib/models/bootloader.py
-index 70ced75..002d031 100644
+index 70ced75..3eba784 100644
 --- a/archinstall/lib/models/bootloader.py
 +++ b/archinstall/lib/models/bootloader.py
 @@ -41,9 +41,7 @@ class Bootloader(Enum):
@@ -1172,7 +1183,7 @@ index eb54671..c43b0de 100644
  
  		self._verify_unique_profile_names(profiles)
 diff --git a/archinstall/main.py b/archinstall/main.py
-index 36885db..c2d1ccc 100644
+index 36885db..b0a943b 100644
 --- a/archinstall/main.py
 +++ b/archinstall/main.py
 @@ -49,11 +49,11 @@ def _check_online(wifi_handler: WifiHandler | None = None) -> bool:
@@ -1189,16 +1200,22 @@ index 36885db..c2d1ccc 100644
  		if 'could not resolve host' in str(e).lower():
  			error('Most likely due to a missing network connection or DNS issue.')
  
-@@ -133,7 +133,7 @@ def run() -> int:
+@@ -133,7 +133,13 @@ def run() -> int:
  		return 0
  
  	if os.getuid() != 0:
 -		print(tr('Archinstall requires root privileges to run. See --help for more.'))
 +		print('Run arche-install as root.')
++		return 1
++
++	from archinstall.arche import tunnel_refusal
++
++	if refusal := tunnel_refusal(script, arch_config_handler.args.silent):
++		print(refusal)
  		return 1
  
  	translation_handler.save_console_font()
-@@ -179,11 +179,11 @@ def _error_message(exc: Exception) -> None:
+@@ -179,11 +185,11 @@ def _error_message(exc: Exception) -> None:
  
  	text = textwrap.dedent(
  		"""\
@@ -1395,7 +1412,7 @@ index 8bceabe..a67bbb7 100644
  
  		fs_handler.perform_filesystem_operations()
 diff --git a/archinstall/tui/components.py b/archinstall/tui/components.py
-index f8a86e1..1a37170 100644
+index f8a86e1..39d10ab 100644
 --- a/archinstall/tui/components.py
 +++ b/archinstall/tui/components.py
 @@ -2,19 +2,28 @@ import sys
@@ -2052,7 +2069,7 @@ index f8a86e1..1a37170 100644
  
  	def on_mount(self) -> None:
  		_translate_bindings(self._merged_bindings, self._bindings)
-@@ -794,39 +1074,46 @@ class InputInfo:
+@@ -794,39 +1074,47 @@ class InputInfo:
  class InputScreen(BaseScreen[str]):
  	CSS = """
  	InputScreen {
@@ -2070,6 +2087,7 @@ index f8a86e1..1a37170 100644
 +
 +	.input-content Input {
 +		padding: 0;
++		scrollbar-size: 0 0;
  	}
  
  	.input-content {
@@ -2107,7 +2125,7 @@ index f8a86e1..1a37170 100644
  	}
  	"""
  
-@@ -857,6 +1144,7 @@ class InputScreen(BaseScreen[str]):
+@@ -857,6 +1145,7 @@ class InputScreen(BaseScreen[str]):
  
  	@override
  	def compose(self) -> ComposeResult:
@@ -2115,7 +2133,7 @@ index f8a86e1..1a37170 100644
  		yield Label(self._header, classes='header-text', id='header_text')
  
  		with Center(classes='container-wrapper'):
-@@ -872,7 +1160,7 @@ class InputScreen(BaseScreen[str]):
+@@ -872,7 +1161,7 @@ class InputScreen(BaseScreen[str]):
  				yield Label('', classes='input-failure', id='input-failure')
  				yield Label('', id='input-info')
  
@@ -2124,7 +2142,7 @@ index f8a86e1..1a37170 100644
  
  	def on_mount(self) -> None:
  		_translate_bindings(self._merged_bindings, self._bindings)
-@@ -915,8 +1203,8 @@ class InputScreen(BaseScreen[str]):
+@@ -915,8 +1204,8 @@ class InputScreen(BaseScreen[str]):
  
  class _DataTable(DataTable[ValueT]):
  	BINDINGS: ClassVar = [
@@ -2135,7 +2153,7 @@ index f8a86e1..1a37170 100644
  		Binding('j', 'cursor_down', 'Down', show=False),
  		Binding('k', 'cursor_up', 'Up', show=False),
  		Binding('space', 'select', 'Toggle', show=True),
-@@ -927,6 +1215,23 @@ class _DataTable(DataTable[ValueT]):
+@@ -927,6 +1216,23 @@ class _DataTable(DataTable[ValueT]):
  	def on_mount(self) -> None:
  		_translate_bindings(self._merged_bindings, self._bindings)
  
@@ -2159,7 +2177,7 @@ index f8a86e1..1a37170 100644
  
  class TableSelectionScreen(BaseScreen[ValueT]):
  	BINDINGS: ClassVar = [
-@@ -935,8 +1240,7 @@ class TableSelectionScreen(BaseScreen[ValueT]):
+@@ -935,8 +1241,7 @@ class TableSelectionScreen(BaseScreen[ValueT]):
  
  	CSS = """
  	TableSelectionScreen {
@@ -2169,7 +2187,7 @@ index f8a86e1..1a37170 100644
  	}
  
  	.content-container {
-@@ -944,14 +1248,15 @@ class TableSelectionScreen(BaseScreen[ValueT]):
+@@ -944,14 +1249,15 @@ class TableSelectionScreen(BaseScreen[ValueT]):
  		height: 1fr;
  		max-height: 100%;
  
@@ -2189,7 +2207,7 @@ index f8a86e1..1a37170 100644
  		width: 1fr;
  		height: 1fr;
  
-@@ -959,7 +1264,7 @@ class TableSelectionScreen(BaseScreen[ValueT]):
+@@ -959,7 +1265,7 @@ class TableSelectionScreen(BaseScreen[ValueT]):
  	}
  
  	.table-container ScrollableContainer {
@@ -2198,7 +2216,7 @@ index f8a86e1..1a37170 100644
  		height: auto;
  
  		background: transparent;
-@@ -975,11 +1280,6 @@ class TableSelectionScreen(BaseScreen[ValueT]):
+@@ -975,11 +1281,6 @@ class TableSelectionScreen(BaseScreen[ValueT]):
  		background: transparent;
  	}
  
@@ -2210,7 +2228,7 @@ index f8a86e1..1a37170 100644
  	LoadingIndicator {
  		height: auto;
  		padding-top: 2;
-@@ -1021,6 +1321,8 @@ class TableSelectionScreen(BaseScreen[ValueT]):
+@@ -1021,6 +1322,8 @@ class TableSelectionScreen(BaseScreen[ValueT]):
  
  	@override
  	def compose(self) -> ComposeResult:
@@ -2219,7 +2237,7 @@ index f8a86e1..1a37170 100644
  		if self._header:
  			yield Label(self._header, classes='header-text', id='header_text')
  
-@@ -1029,7 +1331,7 @@ class TableSelectionScreen(BaseScreen[ValueT]):
+@@ -1029,7 +1332,7 @@ class TableSelectionScreen(BaseScreen[ValueT]):
  				with Center():
  					yield Label(self._loading_header, classes='header', id='loading_header')
  
@@ -2228,7 +2246,7 @@ index f8a86e1..1a37170 100644
  
  			if self._preview_location is None:
  				with Center():
-@@ -1044,7 +1346,7 @@ class TableSelectionScreen(BaseScreen[ValueT]):
+@@ -1044,7 +1347,7 @@ class TableSelectionScreen(BaseScreen[ValueT]):
  						yield Label(self._preview_header, classes='preview-header', id='preview-header')
  					yield ScrollableContainer(Label('', id='preview_content', markup=False))
  
@@ -2237,7 +2255,7 @@ index f8a86e1..1a37170 100644
  
  	def on_mount(self) -> None:
  		_translate_bindings(self._merged_bindings, self._bindings)
-@@ -1193,102 +1495,273 @@ class _AppInstance(App[ValueT]):
+@@ -1193,102 +1496,273 @@ class _AppInstance(App[ValueT]):
  	ENABLE_COMMAND_PALETTE = False
  
  	BINDINGS: ClassVar = [
@@ -2548,7 +2566,7 @@ index f8a86e1..1a37170 100644
  		self._main = main
  
  	@override
-@@ -1298,6 +1771,13 @@ class _AppInstance(App[ValueT]):
+@@ -1298,6 +1772,13 @@ class _AppInstance(App[ValueT]):
  		translation_handler.restore_console_font()
  		await super()._on_exit_app()
  

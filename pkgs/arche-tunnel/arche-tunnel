@@ -1,0 +1,1282 @@
+#!/usr/bin/python3 -I
+"""Send all traffic through one VLESS+REALITY server, with a kill switch.
+
+  arche-tunnel set [FILE|-]    turn the tunnel on from a vless:// share link
+  arche-tunnel check [FILE|-]  validate a share link and change nothing
+  arche-tunnel status          show whether the kill switch and the tunnel are active
+  arche-tunnel test            check that names resolve and connections work
+  arche-tunnel off             remove the tunnel and kill switch, restore normal networking
+  arche-tunnel apply [--boot]  regenerate and load the kill switch (used at boot and by pacman)
+
+The link is read from standard input, from a file, or from a hidden prompt. It
+is never accepted as an argument: arguments are visible to every user in the
+process list and stay in shell history.
+"""
+import argparse
+import array
+import base64
+import contextlib
+import fcntl
+import fnmatch
+import getpass
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import socket
+import string
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.parse
+
+TUN = 'xray0'
+TUN_NETWORK = ipaddress.IPv4Network('198.18.0.0/30')
+TABLE = 'arche_tunnel'
+SHARE = Path('/usr/lib/arche-tunnel')
+UNITS = Path('/usr/lib/systemd/system')
+XRAY_CONFIG = Path('etc/xray/arche.json')
+KILL_SWITCH = Path('etc/arche-tunnel/kill-switch.nft')
+# Network managers, DHCP clients and programs that log in to a Wi-Fi or wired network (802.1X): they stay off while
+# the tunnel is on. "@" stands for every instance of a template.
+OTHER_MANAGERS = ('NetworkManager', 'connman', 'netctl', 'netctl@', 'netctl-auto@', 'netctl-ifplugd@', 'ifplugd@', 'ppp@', 'dhcpcd',
+                  'dhcpcd@', 'dhclient@', 'ead', 'wpa_supplicant', 'wpa_supplicant@', 'wpa_supplicant-nl80211@', 'wpa_supplicant-wired@')
+OTHER_PATTERNS = tuple(f'{unit}.service'.replace('@', '@*') for unit in OTHER_MANAGERS)
+# These wait for a network manager that does not run, and Docker and others wait for them.
+OTHER_WAITS = ('NetworkManager-wait-online', 'connman-wait-online', 'netctl-wait-online')
+# Files that exist only while the tunnel is on: path under the root -> packaged file.
+MANAGED_LINKS = {
+    'etc/systemd/network/00-arche-tunnel-ether.link': SHARE / 'network/00-arche-tunnel-ether.link',
+    'etc/systemd/network/00-arche-tunnel-ether.network': SHARE / 'network/00-arche-tunnel-ether.network',
+    'etc/systemd/network/00-arche-tunnel-wlan.network': SHARE / 'network/00-arche-tunnel-wlan.network',
+    'etc/systemd/network/00-arche-tunnel-xray0.netdev': SHARE / 'network/00-arche-tunnel-xray0.netdev',
+    'etc/systemd/network/00-arche-tunnel-xray0.network': SHARE / 'network/00-arche-tunnel-xray0.network',
+    'etc/systemd/resolved.conf.d/arche-tunnel.conf': SHARE / 'resolved.conf',
+    'etc/systemd/timesyncd.conf.d/arche-tunnel.conf': SHARE / 'timesyncd.conf',
+    'etc/sysctl.d/99-arche-tunnel.conf': SHARE / 'sysctl.conf',
+    'etc/systemd/system/iwd.service.d/arche-tunnel.conf': SHARE / 'iwd.service.conf',
+    'etc/systemd/system/docker.service.d/arche-tunnel.conf': SHARE / 'containers.conf',
+    'etc/systemd/system/containerd.service.d/arche-tunnel.conf': SHARE / 'containers.conf',
+    'etc/systemd/system/multi-user.target.wants/arche-tunnel.service': UNITS / 'arche-tunnel.service',
+    **{f'etc/systemd/system/{unit}.service.d/arche-tunnel.conf': SHARE / 'other-managers.conf' for unit in (*OTHER_MANAGERS, *OTHER_WAITS)},
+}
+# systemd-networkd uses the first file that matches an interface, in the order of their names.
+LAST_NETWORK_FILE = '00-arche-tunnel-xray0.network'
+NETWORK_FILES = [Path(directory, 'systemd/network') for directory in ('etc', 'run', 'usr/local/lib', 'usr/lib')]
+LOCK = Path('/run/arche-tunnel.lock')
+# The units that an unfinished "set" or "off" stopped; a restart of the computer clears it.
+STOPPED = Path('/run/arche-tunnel.stopped')
+# An address that a network card had without the tunnel is never used with it, and the other way around. So "set" and
+# every start of the computer give wired cards a new random one, "off" goes back to the factory address, and iwd does
+# the same for Wi-Fi. This file has the addresses made for wired cards; systemd-networkd does not start with others.
+# It says "ready" when every card went down and lost its old addresses; until then the kill switch lets nothing out.
+ADDRESSES = Path('/run/arche-tunnel.addresses')
+ADDRESSES_LOCK = Path('/run/arche-tunnel.addresses.lock')  # udev, systemd-networkd and "set" can all add one
+CARDS = Path('/sys/class/net')
+NETWORK_SERVICES = ('systemd-networkd.service', 'systemd-resolved.service', 'systemd-timesyncd.service', 'iwd.service')
+# They start those services again whenever a program looks up a name or asks for the state of the network.
+NETWORK_SOCKETS = ('systemd-networkd*.socket', 'systemd-resolved*.socket')
+IPV6_OFF = Path('/proc/sys/net/ipv6/conf/default/disable_ipv6')
+CONTAINER_SERVICES = ('containerd.service', 'docker.service')
+SYSTEM_UNITS = Path('/etc/systemd/system')
+MAX_INPUT = 65536
+
+# Share-link grammar. Only VLESS over raw TCP with REALITY and the Vision flow is
+# accepted: it survives active probing (the server answers as the cover site),
+# needs no certificate trust decision on this side, and Vision avoids the
+# TLS-in-TLS length pattern. Plain TLS, WebSocket, gRPC, XHTTP, mKCP, VMess,
+# Trojan and Shadowsocks are refused rather than half-supported.
+UUID_RE = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
+IPV4_RE = re.compile(r'(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}')
+PORT_RE = re.compile(r'[1-9][0-9]{0,4}')
+LABEL_RE = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?')
+B64URL_RE = re.compile(r'[A-Za-z0-9_-]+')
+SHORT_ID_RE = re.compile(r'(?:[0-9a-f]{2}){0,8}')
+SPIDER_X_RE = re.compile(r"/[A-Za-z0-9/._~!$&'()*+,;=:@?%-]{0,255}")
+FLOW = 'xtls-rprx-vision'
+# uTLS presets that match current browsers. Old, rare and randomized ClientHellos stand out;
+# "random" picks another browser at every start, so one machine keeps changing fingerprint.
+FINGERPRINTS = ('chrome', 'firefox', 'safari', 'ios', 'edge')
+REQUIRED = ('security', 'sni', 'pbk', 'flow')
+ACCEPTED = {'type', 'security', 'encryption', 'flow', 'sni', 'fp', 'pbk', 'sid', 'spx', 'pqv'}
+# Parameters some panels always emit, accepted only with values that change nothing.
+INERT = {
+    'headerType': ('', 'none'), 'host': ('',), 'path': ('',), 'serviceName': ('',), 'mode': ('',),
+    'alpn': ('',), 'packetEncoding': ('', 'xudp'), 'allowInsecure': ('', '0', 'false'),
+}
+
+
+class LinkError(ValueError):
+    """The message names the field and never repeats its value: it can end up in the journal."""
+
+
+def _decode(value):
+    """Strict percent-decoding to printable ASCII."""
+    out = bytearray()
+    i = 0
+    while i < len(value):
+        if value[i] == '%':
+            digits = value[i + 1:i + 3]
+            if len(digits) != 2 or any(c not in string.hexdigits for c in digits):
+                raise LinkError('The link has a malformed percent-escape.')
+            out.append(int(digits, 16))
+            i += 3
+        else:
+            out.append(ord(value[i]))
+            i += 1
+    text = out.decode('ascii', errors='replace')
+    if any(not (0x20 < ord(c) < 0x7f) for c in text):
+        raise LinkError('The link contains spaces, control or non-ASCII characters.')
+    return text
+
+
+def _base64url(value, size, name):
+    if not B64URL_RE.fullmatch(value):
+        raise LinkError(f'{name} is not base64url.')
+    raw = base64.urlsafe_b64decode(value + '=' * (-len(value) % 4))
+    if len(raw) != size or base64.urlsafe_b64encode(raw).rstrip(b'=').decode() != value:
+        raise LinkError(f'{name} does not decode to {size} bytes.')
+    return value
+
+
+def _server_address(host):
+    if host.startswith('['):
+        raise LinkError('IPv6 server addresses are not supported: IPv6 is switched off on the physical network while the tunnel is on.')
+    if not IPV4_RE.fullmatch(host):
+        raise LinkError('The server address must be an IPv4 address, not a name. Looking a name up would send it '
+                        'to the local network\'s DNS in clear text. Ask for a link that uses the server\'s IP address.')
+    address = ipaddress.IPv4Address(host)
+    if (address.is_unspecified or address.is_loopback or address.is_multicast or address.is_link_local
+            or address.is_reserved or address in TUN_NETWORK):
+        raise LinkError('The server address cannot be a tunnel server: it is a reserved or local-only address.')
+    return str(address)
+
+
+def _server_name(value):
+    name = value.lower()
+    labels = name.split('.')
+    if (len(name) > 253 or len(labels) < 2 or not all(LABEL_RE.fullmatch(label) for label in labels)
+            or labels[-1].isdigit()):
+        raise LinkError('sni must be the host name of the REALITY cover site.')
+    return name
+
+
+def parse_link(text):
+    """Validate a vless:// share link and return the server settings.
+
+    The #remark is dropped: a name like "Ali's server" must not reach the disk.
+    """
+    text = text.strip()
+    if not text:
+        raise LinkError('No share link was given.')
+    if len(text) > 8192 or '\n' in text:
+        raise LinkError('Give exactly one share link.')
+    if any(not (0x20 < ord(c) < 0x7f) for c in text):
+        raise LinkError('The link contains spaces, control or non-ASCII characters.')
+    scheme, sep, rest = text.partition('://')
+    if not sep or scheme != 'vless':
+        raise LinkError('Only vless:// links with REALITY are accepted.')
+    rest = rest.split('#', 1)[0]
+    authority, _, query = rest.partition('?')
+    if authority.endswith('/'):
+        authority = authority[:-1]
+    if '/' in authority or authority.count('@') != 1:
+        raise LinkError('The link must have the form vless://UUID@IP:PORT?...')
+    user, hostport = authority.split('@')
+    user = _decode(user).lower()
+    if not UUID_RE.fullmatch(user):
+        raise LinkError('The user ID must be a UUID.')
+    host, colon, port = hostport.rpartition(':')
+    if not colon or not PORT_RE.fullmatch(port) or not 1 <= int(port) <= 65535:
+        raise LinkError('The link needs a server port between 1 and 65535.')
+    address = _server_address(host)
+
+    params = {}
+    for pair in query.split('&') if query else []:
+        key, eq, value = pair.partition('=')
+        if not eq or not key:
+            raise LinkError('The link has a malformed parameter.')
+        key = _decode(key)
+        if key in params:
+            raise LinkError(f'Parameter {key} appears twice.')
+        params[key] = _decode(value) if value else ''
+    for key, value in params.items():
+        if key in INERT:
+            if value not in INERT[key]:
+                raise LinkError(f'The value of {key} is not supported; only VLESS over TCP with REALITY is.')
+        elif key not in ACCEPTED:
+            raise LinkError(f'Unknown parameter {key}; refusing a link that may mean something else.')
+    for key in REQUIRED:
+        if not params.get(key):
+            raise LinkError(f'The link has no {key}. A REALITY link needs security, sni, pbk and flow.')
+    if params['security'] != 'reality':
+        raise LinkError('Only REALITY servers are accepted (security=reality).')
+    if params.get('type', 'tcp') not in ('tcp', 'raw'):
+        raise LinkError('The transport (type) is not supported; only TCP (raw) with REALITY is.')
+    if params.get('encryption', 'none') != 'none':
+        raise LinkError('VLESS encryption is not supported; REALITY already encrypts the connection.')
+    if params['flow'] != FLOW:
+        raise LinkError(f'Only flow={FLOW} is accepted.')
+    fingerprint = params.get('fp') or 'chrome'
+    if fingerprint not in FINGERPRINTS:
+        raise LinkError(f'The fingerprint (fp) is not accepted; use one of {", ".join(FINGERPRINTS)}.')
+    short_id = params.get('sid', '').lower()
+    if not SHORT_ID_RE.fullmatch(short_id):
+        raise LinkError('sid must be up to 16 hexadecimal digits, an even number of them.')
+    spider_x = params.get('spx') or '/'
+    if not SPIDER_X_RE.fullmatch(spider_x):
+        raise LinkError('spx must be a path starting with /.')
+    server = {
+        'address': address,
+        'port': int(port),
+        'id': user,
+        'server_name': _server_name(params['sni']),
+        'fingerprint': fingerprint,
+        'public_key': _base64url(params['pbk'], 32, 'pbk'),
+        'short_id': short_id,
+        'spider_x': spider_x,
+    }
+    if params.get('pqv'):
+        server['mldsa65_verify'] = _base64url(params['pqv'], 1952, 'pqv')
+    return server
+
+
+def xray_config(server):
+    """One self-contained file: no other config is merged, so nothing can reorder outbounds."""
+    reality = {
+        'serverName': server['server_name'],
+        'fingerprint': server['fingerprint'],
+        'password': server['public_key'],
+        'shortId': server['short_id'],
+        'spiderX': server['spider_x'],
+    }
+    if 'mldsa65_verify' in server:
+        reality['mldsa65Verify'] = server['mldsa65_verify']
+    return {
+        # Nothing about connections is logged anywhere.
+        'log': {'loglevel': 'none', 'access': 'none', 'error': 'none', 'dnsLog': False},
+        # The TUN carries all routed traffic. No sniffing: routing never looks at domains.
+        'inbounds': [{'tag': 'tun', 'protocol': 'tun', 'settings': {'name': TUN, 'mtu': 1500}}],
+        # No freedom (direct) outbound exists, so no rule can send traffic around the server.
+        'outbounds': [
+            {
+                'tag': 'proxy',
+                'protocol': 'vless',
+                'settings': {'address': server['address'], 'port': server['port'], 'id': server['id'],
+                             'flow': FLOW, 'encryption': 'none'},
+                'streamSettings': {'network': 'raw', 'security': 'reality', 'realitySettings': reality},
+            },
+            {'tag': 'block', 'protocol': 'blackhole'},
+        ],
+        'routing': {
+            'domainStrategy': 'AsIs',
+            'rules': [
+                {'type': 'field', 'inboundTag': ['tun'], 'outboundTag': 'proxy'},
+                {'type': 'field', 'network': 'tcp,udp', 'outboundTag': 'block'},
+            ],
+        },
+    }
+
+
+FAMILIES = ('inet', 'bridge', 'arp', 'netdev')
+# Interface kinds that are not hardware. Whatever they send reaches the network
+# through a physical interface, where the egress chain filters it. A kind not
+# listed here (or a new one) is treated as hardware: it can send nothing.
+VIRTUAL_KINDS = ('bridge', 'veth', 'tun', 'macvlan', 'macvtap', 'ipvlan', 'ipvtap', 'vlan', 'dummy', 'bond',
+                 'team', 'wireguard', 'vxlan', 'geneve', 'vrf', 'ifb')
+# Set on frames that a bridge received from a physical interface in it.
+FROM_LAN = '0x20000000'
+# Interfaces that may forward into the tunnel: container and VM bridges, veth and tap.
+FORWARD_KINDS = ('bridge', 'veth', 'tun')
+
+
+def _quoted(names):
+    return '{ ' + ', '.join(f'"{name}"' for name in names) + ' }'
+
+
+def packet_mark(root, renew=False):
+    """(mark, priority) on packets this machine's own network stack may send out of
+    a physical interface; the netdev egress chain lets only those through.
+
+    Containers with CAP_NET_RAW (Docker's default) can set any mark on what they
+    send through a macvlan or ipvlan interface, so the pair is a secret: random,
+    new at every boot, and kept only in the rules, which only root can read.
+    Nothing but the rules uses it. The mark alone, 32 bits, could be found by
+    trying within hours, because a refused frame returns an error. The priority
+    adds 27 bits. Its major number is not one that a traffic class has, and its
+    last four bits stay 0, the normal queue."""
+    current = re.search(r'meta mark set (0x[0-9a-f]{8}) meta priority set ([0-9a-f]{4}:[0-9a-f]{4})$',
+                        _read(root / KILL_SWITCH) or '', re.M)
+    if current and not renew:
+        return current.groups()
+    return f'0x{secrets.randbelow(2**32 - 1) + 1:08x}', f'{0x1000 + secrets.randbelow(0x7000):04x}:{secrets.randbelow(0x1000) << 4:04x}'
+
+
+def kill_switch(server, xray_uid, network_uid, marks, local=True):
+    """nftables rules. nft -f applies the file as one transaction.
+
+    server None blocks everything but loopback. With local False nothing leaves
+    either: for the time in which the interfaces still have their old addresses and
+    network services may run with other settings."""
+    header = '\n'.join(f'table {family} {TABLE}\ndelete table {family} {TABLE}' for family in FAMILIES)
+    if server:
+        address, port = server['address'], server['port']
+        mark, priority = marks
+        sign, signed = f'meta mark set {mark} meta priority set {priority}', f'meta mark {mark} meta priority {priority}'
+        to_server = f'ip daddr {address} tcp dport {port}'
+        output = (f'\t\t# Xray itself, to the pinned server only. Its connections are marked, so that\n'
+                  f'\t\t# packets the kernel sends on them after Xray closed the socket pass too.\n'
+                  f'\t\tmeta skuid {xray_uid} {to_server} ct mark set {mark} {sign} accept\n'
+                  f'\t\t{to_server} ct mark {mark} ct state established ct direction original {sign} accept\n')
+        inside = (f'\t\t# Xray\'s connections never go into the tunnel, which is Xray itself.\n'
+                  f'\t\toifname "{TUN}" meta skuid {xray_uid} drop\n'
+                  f'\t\toifname "{TUN}" {to_server} ct mark {mark} drop\n')
+        egress = ''
+        arp = f'\t\t{sign}\n'
+    else:
+        inside = output = egress = arp = ''
+    if server and local:
+        egress = ('\t\t# Wi-Fi authentication (EAPOL) from iwd, which runs as root. Not from containers: the user\n'
+                  '\t\t# only matches in this network namespace. A macvtap interface, which virtual machines use,\n'
+                  '\t\t# does send as root; the rule for virtual interfaces above drops EAPOL there.\n'
+                  '\t\tmeta skuid 0 ether type 0x888e accept\n'
+                  f'\t\t{signed} ether type arp accept\n'
+                  f'\t\t{signed} {to_server} accept\n')
+        output += ('\t\t# DHCPv4 renewals from systemd-networkd.\n'
+                   f'\t\tmeta nfproto ipv4 meta skuid {network_uid} udp sport 68 udp dport 67 accept\n')
+        egress += ('\t\t# DHCPv4 from systemd-networkd: renewals, and its first requests, which use a packet socket.\n'
+                   f'\t\tmeta skuid {network_uid} udp sport 68 udp dport 67 accept\n')
+    return f'''# Generated by arche-tunnel from /etc/xray/arche.json at every boot and by "arche-tunnel set";
+# "arche-tunnel off" removes it. nft -f applies it as one transaction: the
+# previous tables are replaced atomically, and a file that does not load leaves
+# the old rules, or no network at all.
+{header}
+
+table inet {TABLE} {{
+	chain input {{
+		type filter hook input priority filter; policy drop;
+		iifname "lo" accept
+		ct state invalid drop
+		# Replies on connections this machine was allowed to open.
+		ct state established,related accept
+		meta nfproto ipv4 udp sport 67 udp dport 68 accept
+	}}
+
+	chain forward {{
+		type filter hook forward priority filter; policy drop;
+		# A bridge can contain a physical interface: what came in there is the
+		# local network's, although the bridge itself is a virtual interface.
+		meta mark & {FROM_LAN} == {FROM_LAN} drop
+		ct state invalid drop
+		# Containers and virtual machines reach the network only through the tunnel.
+		# Nothing from a physical interface is forwarded: the local network cannot
+		# use this machine as a router into the tunnel.
+		meta iifkind {_quoted(FORWARD_KINDS)} oifname "{TUN}" accept
+		iifname "{TUN}" ct state established,related accept
+	}}
+
+	chain output {{
+		type filter hook output priority filter; policy drop;
+		oifname "lo" accept
+{inside}		oifname "{TUN}" accept
+		# The tunnel's own address stays inside.
+		ip saddr {TUN_NETWORK} drop
+{output}		reject with icmpx admin-prohibited
+	}}
+}}
+
+# Bridged frames never reach the inet hooks. Let them pass only between virtual
+# ports (containers, virtual machines); a bridged physical interface carries nothing.
+table bridge {TABLE} {{
+	# What comes from any other port may be addressed to this machine as a
+	# router. Marked here, and dropped in the inet forward chain.
+	chain prerouting {{
+		type filter hook prerouting priority filter; policy accept;
+		meta iifkind {{ "veth", "tun" }} return
+		meta mark set meta mark or {FROM_LAN}
+	}}
+
+	chain forward {{
+		type filter hook forward priority filter; policy drop;
+		iifname {{ "veth*", "vnet*", "tap*" }} oifname {{ "veth*", "vnet*", "tap*" }} accept
+	}}
+}}
+
+# ARP from this machine's own network stack, as opposed to a macvlan or ipvlan
+# interface in a container, which uses its own stack.
+table arp {TABLE} {{
+	chain output {{
+		type filter hook output priority filter; policy accept;
+{arp}	}}
+}}
+
+# The last check before any interface transmits, also for frames that never
+# passed this machine's IP stack: macvlan, macvtap and ipvlan interfaces, also
+# in containers, and packet sockets.
+table netdev {TABLE} {{
+	chain egress {{
+		type filter hook egress devices = {{ "*" }} priority filter; policy drop;
+		oifname "lo" accept
+		ether type 0x888e meta oifkind {_quoted(VIRTUAL_KINDS)} drop
+		meta oifkind {_quoted(VIRTUAL_KINDS)} accept
+		# Physical interfaces from here on, and only this machine's own traffic. Not with an address
+		# from a manufacturer: every address made for the tunnel has the bit for local ones.
+		ether saddr & 02:00:00:00:00:00 == 00:00:00:00:00:00 drop
+{egress}	}}
+}}
+'''
+
+
+BLOCK_ALL = kill_switch(None, None, None, None)
+
+
+def summary(server):
+    return f'{server["address"]}:{server["port"]} (VLESS REALITY, cover site {server["server_name"]})'
+
+
+def read_link(source):
+    if source and source.startswith('vless:'):
+        raise LinkError('Pass the link on standard input or in a file, not as an argument: arguments are '
+                        'visible to every user in the process list and stay in shell history.')
+    if source in (None, '-'):
+        if source is None and sys.stdin.isatty():
+            return getpass.getpass('Share link (input hidden): ')
+        return sys.stdin.read(MAX_INPUT + 1)[:MAX_INPUT + 1]
+    path = Path(source)
+    if not path.is_file():
+        raise LinkError(f'{source} is not a file.')
+    if path.stat().st_size > MAX_INPUT:
+        raise LinkError(f'{source} is too large to be a share link.')
+    return path.read_text(errors='replace')
+
+
+def account_id(root, database, name):
+    for line in (root / 'etc' / database).read_text().splitlines():
+        fields = line.split(':')
+        if fields[0] == name and len(fields) > 2 and fields[2].isdigit():
+            return int(fields[2])
+    raise SystemExit(f'arche-tunnel: no {name} entry in /etc/{database}; is the xray package installed?')
+
+
+def write_file(path, data, mode, uid=0, gid=0):
+    fd, temporary = tempfile.mkstemp(dir=path.parent, prefix='.arche-tunnel-')
+    try:
+        os.fchmod(fd, mode)
+        if os.geteuid() == 0:
+            os.fchown(fd, uid, gid)
+        os.write(fd, data.encode())
+        os.fsync(fd)
+    except BaseException:
+        os.unlink(temporary)
+        raise
+    finally:
+        os.close(fd)
+    os.replace(temporary, path)
+
+
+def make_dir(path, mode, uid=0, gid=0):
+    path.mkdir(parents=True, exist_ok=True)
+    path.chmod(mode)
+    if os.geteuid() == 0:
+        os.chown(path, uid, gid)
+
+
+def symlink(path, target):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name('.arche-tunnel-' + path.name)
+    temporary.unlink(missing_ok=True)
+    temporary.symlink_to(target)
+    os.replace(temporary, path)
+
+
+def run(*command, check=True, quiet=False):
+    result = subprocess.run(command, capture_output=quiet, text=True, check=False)
+    if check and result.returncode:
+        raise SystemExit(f'arche-tunnel: {" ".join(command)} failed')
+    return result
+
+
+def active(unit):
+    return subprocess.run(['systemctl', 'is-active', '--quiet', unit], check=False).returncode == 0
+
+
+def enabled(unit):
+    return subprocess.run(['systemctl', 'is-enabled', '--quiet', unit], check=False).returncode == 0
+
+
+def listed(states, *patterns):
+    """The units in one of these states that match, also instances of templates."""
+    result = run('systemctl', 'list-units', '--all', '--plain', '--no-legend', f'--state={states}', *patterns, check=False, quiet=True)
+    return [line.split()[0] for line in result.stdout.splitlines() if line.strip()]
+
+
+def running_managers():
+    return listed('active,activating,reloading', *OTHER_PATTERNS)
+
+
+def enabled_managers():
+    names = {path.name for path in SYSTEM_UNITS.glob('*.wants/*.service')}
+    return sorted(name for name in names if any(fnmatch.fnmatchcase(name, pattern) for pattern in OTHER_PATTERNS) and installed(name))
+
+
+def installed(unit):
+    state = run('systemctl', 'show', '--property=LoadState', '--value', unit, check=False, quiet=True)
+    return state.stdout.strip() != 'not-found'
+
+
+def units_to_start():
+    """(sockets, services) to start when "set" or "off" is done: the ones that run now or that an unfinished
+    run stopped, and the services that are enabled. A socket that failed was running: its service could
+    not start, for example because the kill switch blocked everything at boot."""
+    stopped = (_read(STOPPED) or '').split()
+    sockets = sorted({*listed('active,failed', *NETWORK_SOCKETS), *(unit for unit in stopped if unit.endswith('.socket'))})
+    services = [unit for unit in NETWORK_SERVICES if unit in stopped or active(unit) or enabled(unit)]
+    write_file(STOPPED, '\n'.join([*sockets, *services]) + '\n', 0o600)
+    return sockets, services
+
+
+def stop(*units):
+    """Without the ones that are not installed: if one of several units does not exist, systemctl stops none of them.
+    A program can start a service through D-Bus at the same moment, which cancels the stop: then again."""
+    units = [unit for unit in units if installed(unit) or active(unit)]
+    for _ in range(10):
+        if not run('systemctl', 'stop', *units, check=False, quiet=True).returncode:
+            return
+    raise SystemExit('arche-tunnel: cannot stop the network services.')
+
+
+def bring_up(sockets, services, others=()):
+    """Start the sockets, then the network services with their new settings; returns the services that did not start.
+    The others, such as NetworkManager, get one start that nothing waits for: one for a card that is not there
+    would only fail after minutes."""
+    for attempt in range(5):
+        if attempt:  # a socket cannot start while its service runs
+            run('systemctl', 'stop', *sockets, *services, check=False, quiet=True)
+        # After a few starts in a short time, systemd refuses another one.
+        run('systemctl', 'reset-failed', 'arche-kill-switch.service', *sockets, *services, check=False, quiet=True)
+        listening = not sockets or not run('systemctl', 'start', *sockets, check=False, quiet=True).returncode
+        failed = [unit for unit in services if run('systemctl', 'restart', unit, check=False, quiet=True).returncode]
+        if listening and not failed:
+            STOPPED.unlink(missing_ok=True)
+            break
+    if others:
+        run('systemctl', 'start', '--no-block', *others, check=False, quiet=True)
+    return failed
+
+
+@contextlib.contextmanager
+def lock(path=LOCK):
+    """Held by "set" and "off" while they change things. A program can start systemd-networkd at any moment, through D-Bus
+    or its sockets, and with it the kill switch unit. That would take a half-removed configuration for a damaged one,
+    or load the complete rules while the interfaces still have their old addresses."""
+    descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(descriptor)
+
+
+def nft_check(text):
+    """Have the kernel check the ruleset without applying it (needs root)."""
+    with tempfile.NamedTemporaryFile('w', suffix='.nft') as ruleset:
+        ruleset.write(text)
+        ruleset.flush()
+        result = subprocess.run(['nft', '-c', '-f', ruleset.name], capture_output=True, text=True, check=False)
+    if result.returncode:
+        raise SystemExit('arche-tunnel: the generated kill switch does not load:\n' + result.stderr)
+
+
+def uids(root):
+    return account_id(root, 'passwd', 'xray'), account_id(root, 'passwd', 'systemd-network')
+
+
+def check_network_files(root):
+    """A .network file that comes before the ones of the tunnel would win: the interface would keep its own settings
+    and send the host name."""
+    for directory in NETWORK_FILES:
+        for path in sorted((root / directory).glob('*.network')):
+            if path.name < LAST_NETWORK_FILE and _read(path) and f'etc/systemd/network/{path.name}' not in MANAGED_LINKS:
+                raise SystemExit(f'arche-tunnel: /{directory / path.name} comes before the network files of the tunnel and would '
+                                 f'override them. Rename it, for example to 50-{path.name.lstrip("0123456789-_.")}.')
+
+
+def configure(root, server, renew_mark=False):
+    """Write the configuration and turn on every managed file under root.
+
+    Files that already have the right content are left alone. Returns True
+    when the Xray configuration changed."""
+    for path, target in MANAGED_LINKS.items():
+        if not (root / target.relative_to('/')).exists():
+            raise SystemExit(f'arche-tunnel: {target} is missing; reinstall arche-tunnel.')
+    check_network_files(root)
+    xray_uid, network_uid = uids(root)
+    xray_gid = account_id(root, 'group', 'xray')
+    rules = kill_switch(server, xray_uid, network_uid, packet_mark(root, renew_mark))
+    if os.geteuid() == 0:
+        nft_check(rules)
+    config = json.dumps(xray_config(server), indent=2) + '\n'
+    make_dir(root / KILL_SWITCH.parent, 0o700)
+    if _read(root / KILL_SWITCH) != rules:
+        write_file(root / KILL_SWITCH, rules, 0o600)
+    make_dir(root / XRAY_CONFIG.parent, 0o750, 0, xray_gid)
+    changed = _read(root / XRAY_CONFIG) != config
+    if changed:
+        write_file(root / XRAY_CONFIG, config, 0o640, 0, xray_gid)
+    for path, target in MANAGED_LINKS.items():
+        if not (root / path).is_symlink() or os.readlink(root / path) != str(target):
+            symlink(root / path, target)
+    return changed
+
+
+def _read(path):
+    try:
+        return path.read_text()
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def unconfigure(root):
+    """Delete the configuration. The rules file goes last: until then this
+    computer counts as configured, so an interrupted "off" leaves everything
+    blocked, also after a restart, and "off" can run again. The file blocks
+    everything from now on: nftables.service loads it when it restarts."""
+    if (root / KILL_SWITCH).exists():
+        write_file(root / KILL_SWITCH, BLOCK_ALL, 0o600)
+    for path in [*MANAGED_LINKS, XRAY_CONFIG]:
+        (root / path).unlink(missing_ok=True)
+    for directory in (XRAY_CONFIG.parent, KILL_SWITCH.parent):
+        # Left by a write that was interrupted; they can hold the server settings.
+        for path in (root / directory).glob('.arche-tunnel-*'):
+            path.unlink(missing_ok=True)
+
+
+def forget(root):
+    """The last step of "off" on disk: from here on no tunnel is configured."""
+    (root / KILL_SWITCH).unlink(missing_ok=True)
+    try:
+        (root / KILL_SWITCH.parent).rmdir()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        print(f'arche-tunnel: /{KILL_SWITCH.parent} has files that arche-tunnel did not create; they stay there.', file=sys.stderr)
+
+
+def configured(root):
+    """Whether any trace of a tunnel configuration is there. Then the kill
+    switch must load, and the network services do not start without it."""
+    return any((root / path).exists() or (root / path).is_symlink()
+               for path in (KILL_SWITCH, XRAY_CONFIG, *MANAGED_LINKS))
+
+
+def stored_server(root):
+    """The server from /etc/xray/arche.json, validated like a new share link."""
+    outbound = json.loads((root / XRAY_CONFIG).read_text())['outbounds'][0]
+    settings, reality = outbound['settings'], outbound['streamSettings']['realitySettings']
+    query = {'type': 'tcp', 'security': 'reality', 'flow': settings['flow'], 'sni': reality['serverName'],
+             'fp': reality['fingerprint'], 'pbk': reality['password'], 'sid': reality['shortId'],
+             'spx': reality['spiderX']}
+    if 'mldsa65Verify' in reality:
+        query['pqv'] = reality['mldsa65Verify']
+    for key, value in {**query, 'id': settings['id'], 'address': settings['address']}.items():
+        if not isinstance(value, str):
+            raise LinkError(f'{key} is not text.')
+    text = (f'vless://{settings["id"]}@{settings["address"]}:{settings["port"]}?'
+            + '&'.join(f'{key}={urllib.parse.quote(value, safe="")}' for key, value in query.items()))
+    return parse_link(text)
+
+
+def damage(error):
+    """What is wrong with the stored configuration: the field, never its value."""
+    if isinstance(error, KeyError):
+        return f'{error.args[0]} is missing'
+    if isinstance(error, json.JSONDecodeError):
+        return f'/{XRAY_CONFIG} is not valid JSON'
+    if isinstance(error, OSError):
+        return f'{error.filename}: {error.strerror}'
+    if isinstance(error, (LinkError, SystemExit)):
+        return str(error).splitlines()[0].removeprefix('arche-tunnel: ').rstrip('.:')
+    return f'/{XRAY_CONFIG} does not have the expected structure'
+
+
+def require_root():
+    if os.geteuid() != 0:
+        raise SystemExit('arche-tunnel: run this as root (sudo arche-tunnel ...).')
+
+
+def command_check(args):
+    print(summary(parse_link(read_link(args.source))))
+
+
+def command_set(args):
+    root = Path(args.root)
+    offline = args.offline or root != Path('/')
+    if args.stored:
+        if not offline:
+            raise SystemExit('arche-tunnel: --stored copies the tunnel of this system to another one; it needs --root.')
+        require_root()
+        server = stored_server(Path('/'))
+    else:
+        server = parse_link(read_link(args.source))
+    if root == Path('/'):
+        require_root()
+    if offline:
+        configure(root, server)
+        print(f'Tunnel configured for {summary(server)}. It starts with the kill switch at the next boot.')
+        return
+    try:
+        failed, others = turn_on(root, server)
+        if failed:
+            raise SystemExit(f'arche-tunnel: {", ".join(failed)} did not start.')
+    except (OSError, SystemExit) as error:
+        raise SystemExit(f'{error}\n{traffic_after("set")}')
+    print(f'Tunnel on: all traffic goes to {summary(server)}.')
+    print('The kill switch is active. Check the connection with: arche-tunnel test')
+    for name in refusing_cards():
+        print(KEEPS_ADDRESS.format(name))
+    if others:
+        print(f'{", ".join(others)} stays off while the tunnel is on. For Wi-Fi, run "systemctl enable --now iwd" and join '
+              'the network with iwctl.')
+    if unlimited_containers():
+        print(UNLIMITED_CONTAINERS, file=sys.stderr)
+
+
+KEEPS_ADDRESS = '{} does not accept a new MAC address, so it stays off while the tunnel is on.'
+
+
+def traffic_after(command):
+    """What is true when "set" or "off" failed, from the rules that are loaded: also those of an earlier run count."""
+    if kill_switch_state(None):
+        return f'The kill switch still blocks everything outside the tunnel. Run "arche-tunnel {command}" again.'
+    return 'The tunnel is NOT on. Traffic goes out directly.'
+
+
+def turn_on(root, server):
+    """Returns the services that did not start and the network managers that were stopped."""
+    with lock():
+        # The kill switch goes first, before anything else changes. It starts
+        # closed: network services still running with their old settings could
+        # renew a lease with the host name, and nothing should tie the old address
+        # to the new one.
+        configure(root, server)
+        load_rules(kill_switch(server, *uids(root), packet_mark(root), local=False))
+        ADDRESSES.unlink(missing_ok=True)
+        # From here a service that restarts has the settings of the tunnel, also if this is interrupted.
+        run('systemctl', 'daemon-reload')
+        apply_sysctls(root)
+        sockets, services = units_to_start()
+        others = running_managers()
+        stop('arche-tunnel.service', *sockets, *NETWORK_SERVICES, *others)
+        renew_addresses()
+    # Containers get the limits in containers.conf from the service that starts them.
+    for unit in CONTAINER_SERVICES:
+        if active(unit):
+            run('systemctl', 'restart', unit, check=False)
+    # Loads the complete kill switch from the files just written.
+    run('systemctl', 'reset-failed', 'arche-kill-switch.service', check=False, quiet=True)
+    run('systemctl', 'restart', 'arche-kill-switch.service')
+    failed = bring_up(sockets, [unit for unit in NETWORK_SERVICES
+                                if unit in services or unit in ('systemd-networkd.service', 'systemd-resolved.service')])
+    run('systemctl', 'restart', 'arche-tunnel.service')
+    return failed, others
+
+
+UNLIMITED_CONTAINERS = ('Warning:     Docker or containerd runs without the limits that arche-tunnel sets (containers.conf). A container\n'
+                        '             with --network host can get around the kill switch. Restart the computer.')
+
+
+def unlimited_containers():
+    """Whether Docker, containerd or a container started without the drop-in is running:
+    containers can outlive a restart of the service, and dockerd can be started by hand."""
+    for status in Path('/proc').glob('[0-9]*/status'):
+        text = _read(status) or ''
+        if re.match(r'Name:\t(dockerd|containerd|containerd-shim)\n', text) and '\nSeccomp:\t0\n' in text:
+            return True
+    return False
+
+
+def load_rules(text):
+    result = subprocess.run(['nft', '-f', '-'], input=text, capture_output=True, text=True, check=False)
+    if result.returncode:
+        raise SystemExit('arche-tunnel: the kill switch did not load:\n' + result.stderr)
+
+
+def apply_sysctls(root):
+    run('/usr/lib/systemd/systemd-sysctl', str(root / 'etc/sysctl.d/99-arche-tunnel.conf'))
+
+
+def network_cards():
+    """(name, whether it is Wi-Fi) of the physical Ethernet and Wi-Fi interfaces."""
+    cards = []
+    for device in sorted(CARDS.iterdir()):
+        if (device / 'device').exists() and (_read(device / 'type') or '').strip() == '1':
+            cards.append((device.name, (device / 'wireless').exists() or (device / 'phy80211').exists()))
+    return cards
+
+
+def mac_address(name):
+    return (_read(CARDS / name / 'address') or '').strip()
+
+
+def permanent_address(name):
+    """The address from the manufacturer, or None: some cards have none."""
+    reply = array.array('B', struct.pack('II6x', 0x20, 6))  # ETHTOOL_GPERMADDR
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as control:
+            fcntl.ioctl(control, 0x8946, struct.pack('16sP16x', name.encode(), reply.buffer_info()[0]))  # SIOCETHTOOL
+    except OSError:
+        return None
+    address = bytes(reply[8:])
+    return ':'.join(f'{byte:02x}' for byte in address) if any(address) else None
+
+
+def change_address(name, address=None):
+    """Give an interface that is down this address or a new random one; returns whether it has it now."""
+    if not address:
+        random = bytearray(os.urandom(6))
+        random[0] = (random[0] & 0xfc) | 0x02  # unicast, locally administered
+        address = ':'.join(f'{byte:02x}' for byte in random)
+    run('ip', 'link', 'set', 'dev', name, 'address', address, check=False, quiet=True)
+    return mac_address(name) == address
+
+
+def take_down(name):
+    """Returns whether the interface is down, or gone, and without IP addresses."""
+    run('ip', 'link', 'set', 'dev', name, 'down', check=False, quiet=True)
+    run('ip', 'address', 'flush', 'dev', name, check=False, quiet=True)
+    return not int(_read(CARDS / name / 'flags') or '0', 16) & 1
+
+
+def made_for_tunnel(name):
+    return mac_address(name) in (_read(ADDRESSES) or '').split()
+
+
+def new_tunnel_address(name, record=True):
+    """A MAC address for a wired card that nothing has used before, written down if the kill switch is loaded: without
+    it, the card could be used directly. Returns False if the card keeps its address: then it must stay off."""
+    if not take_down(name) or not change_address(name):
+        return False
+    if record:
+        write_down(mac_address(name))
+    return True
+
+
+def write_down(line):
+    descriptor = os.open(ADDRESSES, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC, 0o600)
+    with open(descriptor, 'w') as addresses:
+        addresses.write(line + '\n')
+
+
+def renew_addresses():
+    """Take the physical interfaces down and drop their addresses, so nothing links what they had to what they get
+    next. Always a new MAC address, whatever the card has now: the network may have seen that one with the host name,
+    also if it is random. Wi-Fi gets its own when iwd starts. The kill switch must be loaded without DHCP and ARP."""
+    with lock(ADDRESSES_LOCK):
+        ADDRESSES.unlink(missing_ok=True)
+        cards = network_cards()
+        for name, _ in cards:
+            if not take_down(name):
+                raise SystemExit(f'arche-tunnel: cannot turn {name} off.')
+        for name, wireless in cards:
+            if not wireless:
+                new_tunnel_address(name)
+        write_down('ready')
+
+
+def refusing_cards():
+    """The wired cards that kept an address not made for the tunnel. They stay off."""
+    return [name for name, wireless in network_cards() if not wireless and not made_for_tunnel(name)]
+
+
+def restore_addresses():
+    """For "off": all interfaces go down and back to the factory address, which they have at every boot without a
+    tunnel; a card without one gets a new random address. Returns those that kept the address they had."""
+    kept = []
+    for name, _ in network_cards():
+        take_down(name)
+        factory = permanent_address(name)
+        if mac_address(name) != factory and not change_address(name, factory):
+            kept.append(name)
+    return kept
+
+
+def in_chroot():
+    """True in a chroot such as the installer's, where the live rules belong to another system."""
+    try:
+        outer, inner = os.stat('/proc/1/root/'), os.stat('/')
+    except OSError:
+        return True
+    return (outer.st_dev, outer.st_ino) != (inner.st_dev, inner.st_ino)
+
+
+def command_apply(args):
+    """Regenerate the kill switch and the Xray configuration from
+    /etc/xray/arche.json and load the kill switch.
+
+    At boot (--boot) any failure loads rules that block everything but
+    loopback and exits non-zero, so the network services do not start. After
+    a package upgrade it updates the files, and the live rules and
+    sysctls when the rules are loaded."""
+    require_root()
+    with lock() if args.boot else contextlib.nullcontext():
+        return apply(args)
+
+
+def apply(args):
+    root = Path('/')
+    if not configured(root):
+        return 0
+    try:
+        server = stored_server(root)
+        try:
+            changed = configure(root, server, renew_mark=args.boot)
+        except OSError:  # a full disk: the rules on it are still good, with the mark they have
+            changed = configure(root, server)
+    except (OSError, ValueError, KeyError, IndexError, TypeError, SystemExit) as error:
+        print(f'arche-tunnel: the tunnel configuration is damaged: {damage(error)}; '
+              'blocking all network traffic. Run "arche-tunnel set" again or "arche-tunnel off".', file=sys.stderr)
+        if args.boot:
+            load_rules(BLOCK_ALL)
+            try:  # nftables.service loads this file when it starts
+                write_file(root / KILL_SWITCH, BLOCK_ALL, 0o600)
+            except OSError:
+                pass
+        return 1
+    live = args.boot or not in_chroot() and ('inet', TABLE) in loaded_tables()
+    if live and 'ready' not in (_read(ADDRESSES) or ''):  # the computer starts, or "set" was interrupted: like "set", addresses first
+        load_rules(kill_switch(server, *uids(root), packet_mark(root), local=False))
+        if listed('active,activating,reloading', *NETWORK_SERVICES, *OTHER_PATTERNS):  # with their old settings, such as the host name
+            print('arche-tunnel: "arche-tunnel set" or "arche-tunnel off" did not finish; blocking all network traffic. Run it again.', file=sys.stderr)
+            return 1
+        renew_addresses()
+    if args.boot:
+        run('nft', '-f', str(root / KILL_SWITCH))
+    elif live:
+        run('nft', '-f', str(root / KILL_SWITCH))
+        run('systemctl', 'daemon-reload', check=False)
+        apply_sysctls(root)
+        # The kill switch and xray0 stay while Xray restarts, so nothing goes around the tunnel.
+        if changed or xray_replaced():
+            run('systemctl', 'try-restart', 'arche-tunnel.service', check=False)
+        running = [unit.removesuffix('.service') for unit in CONTAINER_SERVICES if active(unit)]
+        if running:
+            print(f'arche-tunnel: {" and ".join(running)} still running with the old limits for containers. '
+                  f'Run "systemctl restart {" ".join(running)}" to apply the new ones.')
+    return 0
+
+
+def xray_replaced():
+    """Whether Xray still runs from the file that an upgrade replaced."""
+    pid = run('systemctl', 'show', '--property=MainPID', '--value', 'arche-tunnel.service', check=False, quiet=True).stdout.strip()
+    try:
+        return os.readlink(f'/proc/{pid}/exe').endswith(' (deleted)')
+    except OSError:  # it does not run
+        return False
+
+
+def command_guard(args):
+    """ExecStartPre of the network services: refuse to start while a tunnel is
+    configured and the kill switch is not loaded, or with settings that would show
+    the network who this is."""
+    root = Path('/')
+    if not configured(root):
+        return 0
+    if not kill_switch_state(None):
+        print('arche-tunnel: a tunnel is configured but the kill switch is not loaded; not starting. '
+              'Restart the computer, or run "arche-tunnel set" again.', file=sys.stderr)
+        return 1
+    if blocks_everything():  # "off" is running or did not finish; the addresses are its business
+        return 0
+    if args.unit == 'iwd' and os.environ.get('CONFIGURATION_DIRECTORY') != str(SHARE / 'iwd'):
+        print('arche-tunnel: iwd would start without the settings of the tunnel. Run "systemctl daemon-reload".', file=sys.stderr)
+        return 1
+    if args.unit == 'systemd-networkd':
+        check_network_files(root)
+        for name in refusing_cards():
+            run(*MARK, str(CARDS / name), check=False, quiet=True)  # tries again
+        run(*MARK, '--subsystem-match=net', MARKED, check=False, quiet=True)  # a card that has a new address by now
+        marked = run('udevadm', 'trigger', '--dry-run', '--verbose', '--subsystem-match=net', MARKED, check=False, quiet=True).stdout
+        marked = [Path(line).name for line in marked.splitlines()]
+        for name in refusing_cards():
+            if name not in marked:
+                print(f'arche-tunnel: {name} does not accept a new MAC address and cannot be kept off; not starting.', file=sys.stderr)
+                return 1
+    return 0
+
+
+# 81-arche-tunnel.rules calls "arche-tunnel address" and marks a card that keeps its address, so that systemd-networkd
+# leaves it alone.
+MARK = ('udevadm', 'trigger', '--settle', '--action=change')
+MARKED = '--property-match=ID_NET_MANAGED_BY=arche-tunnel'
+
+
+def command_address(args):
+    """udev calls this for every card that appears, before systemd-networkd may use it: a new MAC address for wired
+    ones, whatever .link file applied. Fails if the card keeps its address; udev then marks it."""
+    if not configured(Path('/')) or (args.name, False) not in network_cards():
+        return 0
+    with lock(ADDRESSES_LOCK):
+        loaded = kill_switch_state(None)
+        if loaded and (made_for_tunnel(args.name) or blocks_everything()):
+            return 0
+        if not loaded and os.environ.get('ACTION') != 'add':  # "set" failed, and the card is in use without a kill switch
+            return 0
+        if new_tunnel_address(args.name, record=loaded):
+            return 0
+    print(f'arche-tunnel: {KEEPS_ADDRESS.format(args.name)}', file=sys.stderr)
+    return 1
+
+
+def command_removal_check(args):
+    """pacman hook before arche-tunnel or xray is removed."""
+    if configured(Path('/')):
+        print('arche-tunnel: the tunnel is on. Removing the package now would leave the network '
+              'configured for a tunnel that no longer exists, without a kill switch. '
+              'Run "arche-tunnel off" first.', file=sys.stderr)
+        return 1
+    return 0
+
+
+def turn_off(root):
+    """Remove the configuration and the rules; returns the sockets, the network services and the other network managers
+    to start, and the interfaces that must stay down."""
+    # Can be interrupted anywhere and run again. Until the rules are deleted,
+    # nothing passes at all, not even DHCP: a network service that restarts
+    # half-way would already use its normal settings, with the host name.
+    sockets, services = units_to_start()
+    others = enabled_managers()
+    load_rules(BLOCK_ALL)
+    ADDRESSES.unlink(missing_ok=True)
+    try:
+        unconfigure(root)
+    except OSError as error:
+        raise SystemExit(f'arche-tunnel: cannot change the configuration ({error.strerror}).')
+    run('systemctl', 'daemon-reload', check=False)
+    # They start again below, after the tables are gone, with the normal configuration.
+    stop('arche-tunnel.service', *sockets, *NETWORK_SERVICES, 'arche-kill-switch.service')
+    # Nothing may link the time with the tunnel to the host name that DHCP sends
+    # next: no address, and no connection that would try to go on directly.
+    # networkd leaves netdevs it created when their file is gone.
+    run('ip', 'link', 'delete', TUN, check=False, quiet=True)
+    run('ss', '--kill', '--tcp', '--udp', 'not', 'dst', '127.0.0.0/8', check=False, quiet=True)
+    kept = restore_addresses()
+    if kept:  # nothing may bring them up before the computer restarts
+        run('systemctl', 'mask', '--runtime', '--now', 'systemd-networkd.service', 'iwd.service',
+            *(f'{unit}.service' for unit in OTHER_MANAGERS), check=False, quiet=True)
+    forget(root)
+    run(*MARK, '--subsystem-match=net', MARKED, check=False, quiet=True)  # without a tunnel, this removes the mark
+    load_rules(''.join(f'table {family} {TABLE}\ndelete table {family} {TABLE}\n' for family in FAMILIES))
+    for key in ('all', 'default'):
+        for name in (f'ipv6/conf/{key}/disable_ipv6', f'ipv4/conf/{key}/arp_ignore', f'ipv4/conf/{key}/arp_announce'):
+            try:
+                Path('/proc/sys/net', name).write_text('0\n')
+            except OSError:
+                pass  # no IPv6 in this kernel
+    return sockets, services, others, kept
+
+
+def command_off(args):
+    root = Path(args.root)
+    offline = args.offline or root != Path('/')
+    if root == Path('/'):
+        require_root()
+    if offline:
+        # The live rules and addresses would stay, and the network would later see them with the host name.
+        if root == Path('/') and not in_chroot() and ('inet', TABLE) in loaded_tables():
+            raise SystemExit('arche-tunnel: the tunnel is active on this computer, so --offline cannot turn it off. '
+                             'Nothing changed. Run "arche-tunnel off".')
+        unconfigure(root)
+        forget(root)
+        print('Tunnel removed. Normal networking starts at the next boot.')
+        return
+    try:
+        with lock():
+            sockets, services, others, kept = turn_off(root)
+    except (OSError, SystemExit) as error:
+        raise SystemExit(f'{error}\n{traffic_after("off")}')
+    if kept:
+        print(f'Tunnel off. {", ".join(kept)} could not change the MAC address used with the tunnel, so the network '
+              'stays down. Restart the computer.')
+        return
+    failed = bring_up(sockets, services, others)
+    if failed:
+        raise SystemExit(f'Tunnel off, but {", ".join(failed)} did not start, so the network may not work. Run "arche-tunnel off" '
+                         'again or restart the computer. When the network works, traffic goes out directly.')
+    print('Tunnel off. Traffic now goes out directly, and the network can see where it goes.')
+
+
+def loaded_tables():
+    result = subprocess.run(['nft', '-j', 'list', 'tables'], capture_output=True, text=True, check=False)
+    if result.returncode:
+        return set()
+    return {(item['table']['family'], item['table']['name'])
+            for item in json.loads(result.stdout).get('nftables', []) if 'table' in item}
+
+
+def base_chains(family):
+    result = subprocess.run(['nft', '-j', 'list', 'table', family, TABLE], capture_output=True, text=True, check=False)
+    if result.returncode:
+        return {}
+    return {item['chain']['name']: item['chain'] for item in json.loads(result.stdout)['nftables'] if 'chain' in item}
+
+
+def blocks_everything():
+    """True when the loaded rules let nothing out: "off" was interrupted or the configuration is damaged."""
+    egress = subprocess.run(['nft', 'list', 'table', 'netdev', TABLE], capture_output=True, text=True, check=False).stdout
+    output = subprocess.run(['nft', 'list', 'chain', 'inet', TABLE, 'output'], capture_output=True, text=True, check=False).stdout
+    return kill_switch_state(None) and 'skuid' not in egress + output
+
+
+def kill_switch_state(server):
+    """True when the kernel has our tables with dropping base chains for this server."""
+    if {(family, TABLE) for family in FAMILIES} - loaded_tables():
+        return False
+    inet = base_chains('inet')
+    if any(inet.get(hook, {}).get('hook') != hook or inet[hook].get('policy') != 'drop'
+           for hook in ('input', 'forward', 'output')):
+        return False
+    bridge = base_chains('bridge')
+    egress = base_chains('netdev').get('egress', {})
+    if bridge.get('forward', {}).get('policy') != 'drop' or 'prerouting' not in bridge:
+        return False
+    if egress.get('hook') != 'egress' or egress.get('policy') != 'drop':
+        return False
+    listing = subprocess.run(['nft', 'list', 'chain', 'inet', TABLE, 'output'], capture_output=True, text=True, check=False).stdout
+    # Not in the egress chain while "set" is at work.
+    egress = subprocess.run(['nft', 'list', 'chain', 'netdev', TABLE, 'egress'], capture_output=True, text=True, check=False).stdout
+    to_server = server and f'ip daddr {server["address"]} tcp dport {server["port"]}'
+    return server is None or to_server in listing and to_server in egress
+
+
+def configured_server(root):
+    try:
+        outbound = json.loads((root / XRAY_CONFIG).read_text())['outbounds'][0]
+        settings, reality = outbound['settings'], outbound['streamSettings']['realitySettings']
+        return {'address': settings['address'], 'port': settings['port'], 'server_name': reality['serverName']}
+    except (OSError, ValueError, KeyError, IndexError):
+        return None
+
+
+def command_status(args):
+    require_root()
+    root = Path('/')
+    server = configured_server(root)
+    files = [path for path in [*MANAGED_LINKS, XRAY_CONFIG, KILL_SWITCH] if not (root / path).exists()]
+    tables = loaded_tables() & {(family, TABLE) for family in FAMILIES}
+    if not configured(root) and not tables:
+        print('Kill switch: OFF. The tunnel is not configured; traffic goes out directly.')
+        return 3
+    blocked = blocks_everything()
+    guarded = blocked or kill_switch_state(None)
+    matching = server is not None and kill_switch_state(server)
+    # xray0 has a carrier only while Xray is attached to it.
+    tunnel = active('arche-tunnel.service') and _read(Path(f'/sys/class/net/{TUN}/carrier')) == '1\n'
+    if blocked:
+        print('Kill switch: BLOCKING EVERYTHING. Nothing leaves this machine, and there is no tunnel.')
+        print('             "arche-tunnel off" did not finish, or the configuration is damaged.')
+        print('             Run "arche-tunnel off" again, or "arche-tunnel set" with the link.')
+    elif guarded:
+        print('Kill switch: ACTIVE. Nothing leaves this machine except through the tunnel.')
+        if not matching:
+            print('             It does not match the configuration, which changed or is damaged. Run "arche-tunnel set" again.')
+    else:
+        print('Kill switch: NOT ACTIVE. Traffic can leave this machine outside the tunnel!')
+        print('             Run "arche-tunnel set" again, restart the computer, or take the network down.')
+    if not blocked and tunnel:
+        print(f'Tunnel:      Xray is running ({TUN}, arche-tunnel.service). This does not show whether the server answers;')
+        print('             run "arche-tunnel test" to check the connection.')
+    elif not blocked:
+        print(f'Tunnel:      DOWN: Xray is not running ({TUN}, arche-tunnel.service).'
+              + (' Nothing gets through until it runs.' if guarded else ''))
+    if server:
+        print(f'Server:      {server["address"]}:{server["port"]} (VLESS REALITY, cover site {server["server_name"]})')
+    ipv6 = _read(IPV6_OFF)
+    print(f'IPv6:        {"not in this kernel" if ipv6 is None else "off on physical interfaces" if ipv6.strip() == "1" else "ON"}')
+    for path in files:
+        print(f'Missing:     /{path}')
+    if guarded and not blocked:
+        for name in refusing_cards():
+            print(f'Warning:     {KEEPS_ADDRESS.format(name)}')
+    others = running_managers()
+    if others:
+        print(f'Warning:     {", ".join(others)} running; they can send packets that bypass the kill switch.')
+    if unlimited_containers():
+        print(UNLIMITED_CONTAINERS)
+    rules = Path('/etc/nftables.conf')
+    if rules.exists() and re.search(r'^\s*flush\s+ruleset', rules.read_text(), re.M):
+        print('Warning:     /etc/nftables.conf flushes all tables. nftables.service reloads the kill switch in the same '
+              'transaction, but "nft -f /etc/nftables.conf" by hand removes it.')
+    if blocked or not guarded or not matching or files:
+        return 2
+    return 0 if tunnel else 1
+
+
+def _connect(outcome):
+    try:
+        address = socket.getaddrinfo('archlinux.org', 443, socket.AF_INET, socket.SOCK_STREAM)[0][4]
+        with socket.create_connection(address, timeout=15):
+            outcome.append(None)
+    except OSError as error:
+        outcome.append(error)
+
+
+def command_test(args):
+    """Resolve a name and open a connection, through the tunnel when it is on."""
+    deadline = time.monotonic() + args.wait
+    while True:
+        # A daemon thread: a lookup that never returns cannot keep this process alive.
+        outcome = []
+        worker = threading.Thread(target=_connect, args=(outcome,), daemon=True)
+        worker.start()
+        worker.join(20)
+        if outcome and outcome[0] is None:
+            print('Connected: names resolve and connections work.', flush=True)
+            return 0
+        error = outcome[0] if outcome else 'timed out'
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(2)
+    print(f'No connection: {error}.', flush=True)
+    return 1
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog='arche-tunnel', description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest='command', required=True)
+    for name in ('set', 'check'):
+        sub = commands.add_parser(name)
+        sub.add_argument('source', nargs='?', help='file with the link, or - for standard input')
+        if name == 'set':
+            sub.add_argument('--offline', action='store_true', help='only write files; for chroots and installers')
+            sub.add_argument('--root', default='/', help=argparse.SUPPRESS)
+            sub.add_argument('--stored', action='store_true', help=argparse.SUPPRESS)
+    off = commands.add_parser('off')
+    off.add_argument('--offline', action='store_true', help='only remove files')
+    off.add_argument('--root', default='/', help=argparse.SUPPRESS)
+    commands.add_parser('status')
+    test = commands.add_parser('test')
+    test.add_argument('--wait', type=int, default=0, help='keep trying for this many seconds')
+    # Used by the kill switch unit, the network services, udev and pacman hooks.
+    apply = commands.add_parser('apply')
+    apply.add_argument('--boot', action='store_true')
+    commands.add_parser('guard').add_argument('unit')
+    commands.add_parser('address').add_argument('name')
+    commands.add_parser('removal-check')
+    args = parser.parse_args(argv)
+    handler = {'set': command_set, 'check': command_check, 'off': command_off, 'status': command_status,
+               'test': command_test, 'apply': command_apply, 'guard': command_guard,
+               'address': command_address, 'removal-check': command_removal_check}[args.command]
+    try:
+        return handler(args) or 0
+    except LinkError as error:
+        print(f'arche-tunnel: {error}', file=sys.stderr)
+        return 2
+
+
+if __name__ == '__main__':
+    sys.exit(main())

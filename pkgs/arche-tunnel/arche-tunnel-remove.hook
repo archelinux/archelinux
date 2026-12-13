@@ -1,0 +1,13 @@
+# Installed by arche-tunnel. Removing the package while the tunnel is on would
+# leave the network configured for it, without the kill switch.
+[Trigger]
+Operation = Remove
+Type = Package
+Target = arche-tunnel
+Target = xray
+
+[Action]
+Description = Checking that the tunnel is off...
+When = PreTransaction
+Exec = /usr/bin/arche-tunnel removal-check
+AbortOnFail

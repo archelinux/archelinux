@@ -1,0 +1,59 @@
+[Unit]
+Description=archelinux tunnel (Xray, all traffic through one server)
+Documentation=file:///usr/share/doc/arche-tunnel/tunnel.md
+Requires=arche-kill-switch.service
+# Also on a system where another network manager is enabled: it stays off.
+Wants=systemd-networkd.service systemd-resolved.service
+After=arche-kill-switch.service systemd-networkd.service
+ConditionPathExists=/etc/xray/arche.json
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+User=xray
+Group=xray
+# One file, not a directory: nothing else in /etc/xray is merged in.
+ExecStart=/usr/bin/xray run -c /etc/xray/arche.json
+Restart=always
+RestartSec=2
+# Xray logs nothing (loglevel none); its startup banner and any error, which
+# could name the server, stay out of the journal as well.
+StandardOutput=null
+StandardError=null
+LimitNOFILE=65536
+UMask=0077
+# No capabilities. systemd-networkd creates xray0 as a persistent TUN that
+# belongs to the xray user and configures it; Xray only attaches to it, and
+# restarts until it exists.
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+DevicePolicy=closed
+DeviceAllow=/dev/net/tun rw
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateIPC=yes
+PrivateMounts=yes
+ProtectProc=invisible
+ProcSubset=pid
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+KeyringMode=private
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

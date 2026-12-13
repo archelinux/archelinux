@@ -8,6 +8,7 @@ iwd
 archinstall
 arch-install-scripts
 arche-maintenance
+arche-tunnel
 zram-generator
 mkinitcpio-archiso
 syslinux

@@ -1,0 +1,25 @@
+[Unit]
+Description=Kill switch for the archelinux tunnel
+Documentation=file:///usr/share/doc/arche-tunnel/tunnel.md
+# Runs before any network interface can come up. systemd-networkd, iwd,
+# systemd-resolved and systemd-timesyncd require this unit through drop-ins:
+# when the rules do not load, they do not start and there is no network.
+# Without a configured tunnel it loads nothing and networking is unchanged.
+# It has no condition: a skipped unit would count as started.
+DefaultDependencies=no
+Wants=network-pre.target
+Before=network-pre.target sysinit.target systemd-networkd.service iwd.service systemd-resolved.service systemd-timesyncd.service
+After=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# Regenerates the rules from /etc/xray/arche.json, so they always match the
+# installed version. A damaged configuration blocks everything and fails.
+ExecStart=/usr/bin/arche-tunnel apply --boot
+ExecReload=/usr/bin/arche-tunnel apply --boot
+# No ExecStop: stopping this unit never opens the network. "arche-tunnel off"
+# deletes the tables itself.
+
+[Install]
+WantedBy=sysinit.target

@@ -1,0 +1,5 @@
+# Used by nftables.service while a tunnel is configured: one nft -f, so one
+# transaction. Whatever /etc/nftables.conf flushes, the kill switch is back
+# before the transaction commits.
+include "/etc/nftables.conf"
+include "/etc/arche-tunnel/kill-switch.nft"

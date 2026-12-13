@@ -2,7 +2,7 @@
 WLANInterfaceType=station
 
 [Link]
-RequiredForOnline=no
+RequiredForOnline=routable
 
 [Network]
 DHCP=yes

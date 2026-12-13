@@ -1,0 +1,12 @@
+# Installed by arche-tunnel. Rewrite the kill switch and the Xray
+# configuration for the new version, and reload the rules.
+[Trigger]
+Operation = Upgrade
+Type = Package
+Target = arche-tunnel
+Target = xray
+
+[Action]
+Description = Updating the tunnel configuration...
+When = PostTransaction
+Exec = /usr/bin/arche-tunnel apply

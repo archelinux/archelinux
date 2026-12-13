@@ -7,6 +7,7 @@ if command -v shellcheck >/dev/null; then
   shellcheck pkgs/arche-tui-stack/files/usr/bin/arche-defaults pkgs/arche-boot/arche-session airootfs/root/arche-install airootfs/usr/share/arche/install-network pkgs/arche-base/files/usr/bin/arche-rollback scripts/*.sh tests/qemu/*.sh
 fi
 python3 tests/check.py
+python3 tests/tunnel.py
 python3 tests/preflight.py
 python3 tests/sway.py
 python3 tests/desktops.py

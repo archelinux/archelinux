@@ -1,0 +1,13 @@
+# Installed by arche-tunnel. While the tunnel is on, every wired card gets a new
+# MAC address when it appears, whatever address a .link file or a program gave it
+# before. systemd-networkd waits for this. If the card keeps its address, or if
+# the program fails, the mark below makes systemd-networkd leave it alone, so it
+# stays down. iwd gives Wi-Fi cards their address.
+ACTION=="remove", GOTO="arche_tunnel_end"
+SUBSYSTEM!="net", GOTO="arche_tunnel_end"
+TEST!="/etc/arche-tunnel", GOTO="arche_tunnel_end"
+TEST!="device", GOTO="arche_tunnel_end"
+ENV{DEVTYPE}=="wlan", GOTO="arche_tunnel_end"
+PROGRAM=="/usr/bin/arche-tunnel address $kernel", GOTO="arche_tunnel_end"
+ENV{ID_NET_MANAGED_BY}="arche-tunnel"
+LABEL="arche_tunnel_end"

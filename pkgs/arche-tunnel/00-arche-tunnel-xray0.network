@@ -1,0 +1,54 @@
+# Linked into /etc/systemd/network by arche-tunnel while the tunnel is on.
+# networkd creates xray0 (00-arche-tunnel-xray0.netdev), brings it up and owns
+# its address, the default route in table 7353 and the rules. They stay while
+# Xray is not attached: what is routed into xray0 then is dropped.
+[Match]
+Name=xray0
+
+[Link]
+# The only interface that network-online.target waits for, so services such as
+# Docker start when Xray is attached. That does not need a cable or Wi-Fi.
+RequiredForOnline=yes
+
+[Network]
+Address=198.18.0.1/30
+ConfigureWithoutCarrier=yes
+IgnoreCarrierLoss=yes
+LinkLocalAddressing=no
+IPv6AcceptRA=no
+LLMNR=no
+MulticastDNS=no
+DNSDefaultRoute=no
+
+[Route]
+Destination=0.0.0.0/0
+Table=7353
+
+# Xray's own connections use the main table, which reaches the server through
+# the physical interface; the kill switch lets only those through.
+[RoutingPolicyRule]
+User=xray
+Table=main
+Priority=7350
+
+# Without a route there, for example with the cable out, they fail. They must
+# not go into the tunnel, which is Xray itself.
+[RoutingPolicyRule]
+User=xray
+Type=unreachable
+Priority=7351
+
+# Routes to directly connected networks: replies reach containers and virtual
+# machines on a bridge, so they can use the tunnel. Connections between them and
+# this computer, including its DHCP and DNS servers for them, stay blocked: the
+# kill switch drops them. It also drops anything for the physical network's own
+# subnet, so local network addresses are unreachable; there is no LAN exception.
+[RoutingPolicyRule]
+Table=main
+SuppressPrefixLength=0
+Priority=7352
+
+# Everything else goes into the tunnel.
+[RoutingPolicyRule]
+Table=7353
+Priority=7353

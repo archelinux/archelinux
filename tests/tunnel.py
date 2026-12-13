@@ -747,7 +747,7 @@ with patch.object(tunnel, 'require_root'), patch.object(tunnel, 'configured', re
     # "set" was interrupted before it stopped the network services.
     listed.return_value = ['systemd-networkd.service']
     code, _, err = run_cli('apply', '--boot')
-    assert code == 1 and err == 'arche-tunnel: "arche-tunnel set" did not finish; blocking all network traffic. Run it again.\n', err
+    assert code == 1 and err == 'arche-tunnel: "arche-tunnel set" or "arche-tunnel off" did not finish; blocking all network traffic. Run it again.\n', err
     assert not commands and loaded == [tunnel.kill_switch(server, 968, 976, (7, 9), local=False)] and not tunnel.ADDRESSES.exists()
     listed.return_value = []
     loaded.clear()

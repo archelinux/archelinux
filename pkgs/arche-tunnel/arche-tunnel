@@ -16,6 +16,7 @@ import argparse
 import base64
 import contextlib
 import fcntl
+import fnmatch
 import getpass
 import ipaddress
 import json
@@ -39,6 +40,13 @@ SHARE = Path('/usr/lib/arche-tunnel')
 UNITS = Path('/usr/lib/systemd/system')
 XRAY_CONFIG = Path('etc/xray/arche.json')
 KILL_SWITCH = Path('etc/arche-tunnel/kill-switch.nft')
+# Network managers, DHCP clients and programs that log in to a Wi-Fi or wired network (802.1X): they stay off while
+# the tunnel is on. "@" stands for every instance of a template.
+OTHER_MANAGERS = ('NetworkManager', 'connman', 'netctl', 'netctl@', 'netctl-auto@', 'netctl-ifplugd@', 'ifplugd@', 'ppp@', 'dhcpcd',
+                  'dhcpcd@', 'dhclient@', 'ead', 'wpa_supplicant', 'wpa_supplicant@', 'wpa_supplicant-nl80211@', 'wpa_supplicant-wired@')
+OTHER_PATTERNS = tuple(f'{unit}.service'.replace('@', '@*') for unit in OTHER_MANAGERS)
+# These wait for a network manager that does not run, and Docker and others wait for them.
+OTHER_WAITS = ('NetworkManager-wait-online', 'connman-wait-online', 'netctl-wait-online')
 # Files that exist only while the tunnel is on: path under the root -> packaged file.
 MANAGED_LINKS = {
     'etc/systemd/network/00-arche-tunnel-ether.link': SHARE / 'network/00-arche-tunnel-ether.link',
@@ -53,8 +61,7 @@ MANAGED_LINKS = {
     'etc/systemd/system/docker.service.d/arche-tunnel.conf': SHARE / 'containers.conf',
     'etc/systemd/system/containerd.service.d/arche-tunnel.conf': SHARE / 'containers.conf',
     'etc/systemd/system/multi-user.target.wants/arche-tunnel.service': UNITS / 'arche-tunnel.service',
-    **{f'etc/systemd/system/{unit}.service.d/arche-tunnel.conf': SHARE / 'other-managers.conf' for unit in
-       ('NetworkManager', 'dhcpcd', 'dhcpcd@', 'connman', 'wpa_supplicant', 'wpa_supplicant@', 'dhclient')},
+    **{f'etc/systemd/system/{unit}.service.d/arche-tunnel.conf': SHARE / 'other-managers.conf' for unit in (*OTHER_MANAGERS, *OTHER_WAITS)},
 }
 LOCK = Path('/run/arche-tunnel.lock')
 # The units that an unfinished "set" or "off" stopped; a restart of the computer clears it.
@@ -63,7 +70,7 @@ NETWORK_SERVICES = ('systemd-networkd.service', 'systemd-resolved.service', 'sys
 # They start those services again whenever a program looks up a name or asks for the state of the network.
 NETWORK_SOCKETS = ('systemd-networkd*.socket', 'systemd-resolved*.socket')
 CONTAINER_SERVICES = ('containerd.service', 'docker.service')
-OTHER_MANAGERS = ('NetworkManager.service', 'dhcpcd.service', 'connman.service', 'wpa_supplicant.service', 'dhclient.service')
+SYSTEM_UNITS = Path('/etc/systemd/system')
 MAX_INPUT = 65536
 
 # Share-link grammar. Only VLESS over raw TCP with REALITY and the Vision flow is
@@ -492,6 +499,15 @@ def listed(states, *patterns):
     return [line.split()[0] for line in result.stdout.splitlines() if line.strip()]
 
 
+def running_managers():
+    return listed('active,activating,reloading', *OTHER_PATTERNS)
+
+
+def enabled_managers():
+    names = {path.name for path in SYSTEM_UNITS.glob('*.wants/*.service')}
+    return sorted(name for name in names if any(fnmatch.fnmatchcase(name, pattern) for pattern in OTHER_PATTERNS) and installed(name))
+
+
 def installed(unit):
     state = run('systemctl', 'show', '--property=LoadState', '--value', unit, check=False, quiet=True)
     return state.stdout.strip() != 'not-found'
@@ -691,7 +707,7 @@ def command_set(args):
         load_rules(kill_switch(server, *uids(root), packet_mark(root), local=False))
         apply_sysctls(root)
         sockets, services = units_to_start()
-        others = [unit for unit in OTHER_MANAGERS if active(unit)]
+        others = running_managers()
         stop('arche-tunnel.service', *sockets, *NETWORK_SERVICES, *others)
         reset_interfaces()
         run('systemctl', 'daemon-reload')
@@ -865,7 +881,7 @@ def turn_off(root):
     # nothing passes at all, not even DHCP: a network service that restarts
     # half-way would already use its normal settings, with the host name.
     sockets, services = units_to_start()
-    services += [unit for unit in OTHER_MANAGERS if enabled(unit)]
+    services += enabled_managers()
     load_rules(BLOCK_ALL)
     try:
         unconfigure(root)
@@ -882,7 +898,8 @@ def turn_off(root):
     run('ss', '--kill', '--tcp', '--udp', 'not', 'dst', '127.0.0.0/8', check=False, quiet=True)
     kept = reset_interfaces(factory=True)
     if kept:  # nothing may bring them up before the computer restarts
-        run('systemctl', 'mask', '--runtime', '--now', 'systemd-networkd.service', 'iwd.service', *OTHER_MANAGERS, check=False, quiet=True)
+        run('systemctl', 'mask', '--runtime', '--now', 'systemd-networkd.service', 'iwd.service',
+            *(f'{unit}.service' for unit in OTHER_MANAGERS), check=False, quiet=True)
     forget(root)
     load_rules(''.join(f'table {family} {TABLE}\ndelete table {family} {TABLE}\n' for family in FAMILIES))
     for key in ('all', 'default'):
@@ -996,7 +1013,7 @@ def command_status(args):
     print(f'IPv6:        {"off on physical interfaces" if ipv6.exists() and ipv6.read_text().strip() == "1" else "ON"}')
     for path in files:
         print(f'Missing:     /{path}')
-    others = [unit for unit in OTHER_MANAGERS if active(unit)]
+    others = running_managers()
     if others:
         print(f'Warning:     {", ".join(others)} running; they can send packets that bypass the kill switch.')
     if unlimited_containers():

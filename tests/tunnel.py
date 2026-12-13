@@ -406,8 +406,9 @@ for service_name in ('docker', 'containerd'):
     assert tunnel.MANAGED_LINKS[f'etc/systemd/system/{service_name}.service.d/arche-tunnel.conf'] == tunnel.SHARE / 'containers.conf'
 # Another network manager, which some desktops bring, does not start while the tunnel is on.
 assert ini('other-managers.conf') == {'Unit': {'ConditionPathExists': ['!/etc/arche-tunnel']}}
-for unit in (*tunnel.OTHER_MANAGERS, 'dhcpcd@.service', 'wpa_supplicant@.service'):
-    assert tunnel.MANAGED_LINKS[f'etc/systemd/system/{unit}.d/arche-tunnel.conf'] == tunnel.SHARE / 'other-managers.conf'
+for unit in ('NetworkManager', 'NetworkManager-wait-online', 'dhcpcd', 'dhcpcd@', 'dhclient@', 'connman', 'netctl@', 'netctl-auto@', 'ead',
+             'wpa_supplicant', 'wpa_supplicant@', 'wpa_supplicant-nl80211@', 'wpa_supplicant-wired@'):
+    assert tunnel.MANAGED_LINKS[f'etc/systemd/system/{unit}.service.d/arche-tunnel.conf'] == tunnel.SHARE / 'other-managers.conf'
 sysctl = dict(line.split(' = ') for line in (PACKAGE / 'sysctl.conf').read_text().splitlines()
               if line and not line.startswith('#'))
 assert sysctl == {
@@ -432,6 +433,7 @@ assert {str(target) for target in tunnel.MANAGED_LINKS.values()} == set(installe
 lock_directory = tempfile.TemporaryDirectory()
 tunnel.LOCK = Path(lock_directory.name) / 'lock'
 tunnel.STOPPED = Path(lock_directory.name) / 'stopped'
+tunnel.SYSTEM_UNITS = Path(lock_directory.name) / 'system'
 
 
 def run_cli(*argv, stdin=''):
@@ -582,13 +584,19 @@ with tempfile.TemporaryDirectory() as directory:
             stack.enter_context(item)
         return stack
 
+    # Enabled like this, an instance of a template is found as well.
+    others = {'NetworkManager.service', 'wpa_supplicant-wired@eth0.service'}
+    wants = tunnel.SYSTEM_UNITS / 'multi-user.target.wants'
+    wants.mkdir(parents=True)
+    for unit in (*others, 'sshd.service'):
+        (wants / unit).symlink_to('/nonexistent')
     normal = {'systemd-networkd.service', 'systemd-resolved.service', 'systemd-timesyncd.service', *Systemd.SOCKETS}
     for command in ('set', 'off'):
         for stop_at in range(1, 100):
             assert run_cli('set', '--root', directory, '-', stdin=BASE)[0] == 0
             tunnel.STOPPED.unlink(missing_ok=True)
-            systemd = Systemd(enabled=('systemd-networkd.service', 'systemd-resolved.service', 'systemd-timesyncd.service',
-                                       'NetworkManager.service'))
+            systemd = Systemd(enabled=('systemd-networkd.service', 'systemd-resolved.service', 'systemd-timesyncd.service'))
+            systemd.active |= others if command == 'set' else set()
             tables, steps = 'loaded', 0
 
             def step(what):
@@ -623,9 +631,9 @@ with tempfile.TemporaryDirectory() as directory:
                 # The sockets that listened before the first run listen again, and the enabled services run.
                 assert systemd.active >= normal and not tunnel.STOPPED.exists(), (command, steps, systemd.active)
                 if command == 'off':
-                    assert tables == 'none' and not tunnel.configured(Path('/')) and 'NetworkManager.service' in systemd.active
+                    assert tables == 'none' and not tunnel.configured(Path('/')) and others <= systemd.active and 'sshd.service' not in systemd.active
                 else:
-                    assert tables == 'loaded' and 'NetworkManager.service' not in systemd.active
+                    assert tables == 'loaded' and not others & systemd.active
         assert 8 < steps < 60, steps
     # An interface that keeps the address it had with the tunnel stays down.
     assert run_cli('set', '--root', directory, '-', stdin=BASE)[0] == 0
@@ -735,6 +743,15 @@ for stored, blocked, state, expected in ((server, False, True, 'ACTIVE'), (None,
             patch.object(tunnel, 'blocks_everything', return_value=blocked), patch.object(tunnel, 'kill_switch_state', return_value=state):
         code, out, err = run_cli('status')
         assert code == 2 and out.startswith(f'Kill switch: {expected}.'), (stored, blocked, state, out)
+# It warns about every network manager that runs, also instances of templates.
+for unit, warns in (('dhcpcd@eth0.service', True), ('wpa_supplicant-wired@eth0.service', True), ('NetworkManager.service', True),
+                    ('NetworkManager-wait-online.service', False), ('sshd.service', False)):
+    systemd = Systemd()
+    systemd.active.add(unit)
+    with systemd.patches()[0], patch.object(tunnel, 'require_root'), patch.object(tunnel, 'configured_server', return_value=server), \
+            patch.object(tunnel, 'loaded_tables', return_value={('inet', 'arche_tunnel')}), patch.object(tunnel, 'active', return_value=False), \
+            patch.object(tunnel, 'blocks_everything', return_value=False), patch.object(tunnel, 'kill_switch_state', return_value=True):
+        assert (f'{unit} running' in run_cli('status')[1]) == warns, unit
 
 print('Tunnel share links, configuration, kill switch and units passed')
 sys.exit(0)

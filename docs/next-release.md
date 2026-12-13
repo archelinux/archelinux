@@ -2,7 +2,7 @@
 
 The USB boots Linux LTS with networking firmware and starts the installer. Connect to the internet so it can fetch the software you select. Back up files on the destination disk before starting.
 
-**What's new: the tunnel.** The installer has an optional **Tunnel** step. Enter a `vless://` link for your own Xray server (REALITY over TCP, IPv4 address) and the new system sends everything through that server from its first boot. A kill switch blocks all other traffic, also when the tunnel is down. Network cards get random MAC addresses, and the host name is not sent. Leave the step empty for a normal connection. On an installed system, run `sudo pacman -S arche-tunnel`, then `sudo arche-tunnel set`.
+**What's new: the tunnel.** The installer has an optional **Tunnel** step. Enter a `vless://` link for your own Xray server (REALITY over TCP, IPv4 address) and the new system reaches the internet only through that server, from its first boot. A kill switch blocks all other traffic, also when the tunnel is down. Network cards get random MAC addresses, and the host name is not sent. Leave the step empty for a normal connection. On an installed system, run `sudo pacman -S arche-tunnel`, then `sudo arche-tunnel set`.
 
 **Thanks to [dante-marshal](https://github.com/dante-marshal)**, who [asked for the tunnel](https://github.com/archelinux/archelinux/issues/25). Their request makes archelinux safer for everyone on a restricted or monitored network.
 

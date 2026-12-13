@@ -1025,7 +1025,8 @@ def command_status(args):
         print(f'Tunnel:      Xray is running ({TUN}, arche-tunnel.service). This does not show whether the server answers;')
         print('             run "arche-tunnel test" to check the connection.')
     elif not blocked:
-        print(f'Tunnel:      DOWN: Xray is not running ({TUN}, arche-tunnel.service). Nothing gets through until it runs.')
+        print(f'Tunnel:      DOWN: Xray is not running ({TUN}, arche-tunnel.service).'
+              + (' Nothing gets through until it runs.' if guarded else ''))
     if server:
         print(f'Server:      {server["address"]}:{server["port"]} (VLESS REALITY, cover site {server["server_name"]})')
     ipv6 = _read(IPV6_OFF)

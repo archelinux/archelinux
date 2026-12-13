@@ -769,6 +769,7 @@ for stored, blocked, state, expected in ((server, False, True, 'ACTIVE'), (None,
             patch.object(tunnel, 'blocks_everything', return_value=blocked), patch.object(tunnel, 'kill_switch_state', return_value=state):
         code, out, err = run_cli('status')
         assert code == 2 and out.startswith(f'Kill switch: {expected}.'), (stored, blocked, state, out)
+        assert ('Nothing gets through' in out) == (expected == 'ACTIVE'), 'true only behind the kill switch'
 # It warns about every network manager that runs, also instances of templates.
 for unit, warns in (('dhcpcd@eth0.service', True), ('wpa_supplicant-wired@eth0.service', True), ('NetworkManager.service', True),
                     ('NetworkManager-wait-online.service', False), ('sshd.service', False)):

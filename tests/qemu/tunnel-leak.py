@@ -574,6 +574,16 @@ grep -q 'table netdev arche_tunnel' /etc/arche-tunnel/kill-switch.nft
 test "$(cat /proc/sys/net/ipv4/conf/all/arp_ignore)" = 2
 arche-tunnel status
 arche-tunnel test --wait 90
+# An upgrade of xray alone: the new program runs afterwards, and nothing gets out while it restarts.
+( for i in $(seq 100); do curl -s --max-time 1 -o /dev/null http://1.1.1.1/ || true; udp_probe >/dev/null; udp_probe $nic >/dev/null; sleep 0.1; done ) &
+traffic=$!
+before=$(systemctl show -p MainPID --value arche-tunnel.service)
+cp -p /usr/bin/xray /usr/bin/xray.new; mv /usr/bin/xray.new /usr/bin/xray
+arche-tunnel apply
+test "$(systemctl show -p MainPID --value arche-tunnel.service)" != "$before"
+fail grep deleted <(readlink /proc/$(systemctl show -p MainPID --value arche-tunnel.service)/exe)
+wait $traffic
+arche-tunnel test --wait 90
 '''
 
 TURN_OFF = r'''
@@ -584,7 +594,7 @@ systemctl daemon-reload
 # A file that arche-tunnel did not create does not stop it.
 echo mine > /etc/arche-tunnel/notes.txt
 # Asking networkd anything starts it, through its sockets, also while "off" runs.
-while sleep 0.1; do networkctl status --no-pager >/dev/null 2>&1; done & poke=$!
+while sleep 0.1; do networkctl status --no-pager >/dev/null 2>&1 || true; done & poke=$!
 arche-tunnel off
 kill $poke
 test "$(cat /etc/arche-tunnel/notes.txt)" = mine
@@ -646,7 +656,7 @@ for number in itertools.count():
 PY
 heartbeat=$!
 sleep 1
-while sleep 0.1; do networkctl status --no-pager >/dev/null 2>&1; done & poke=$!
+while sleep 0.1; do networkctl status --no-pager >/dev/null 2>&1 || true; done & poke=$!
 arche-tunnel set /run/arche-test/link.txt
 kill $poke
 arche-tunnel test --wait 90
@@ -749,8 +759,10 @@ nft list table netdev arche_tunnel
 
 
 HALF_OFF = r'''
-# "set" repairs a damaged configuration. Then "off" is killed after it deleted the server settings.
+# "set" repairs a damaged configuration and starts what could not start at boot. Then "off" is killed after
+# it deleted the server settings.
 arche-tunnel set /run/arche-test/link-remote.txt
+systemctl is-active systemd-networkd.service systemd-resolved.service systemd-timesyncd.service iwd.service
 arche-tunnel test --wait 90
 mkdir -p /tmp/bin
 printf '#!/bin/sh\ncase "$*" in "stop "*arche-kill-switch.service) kill -9 $PPID; exit 1;; esac\nexec /usr/bin/systemctl "$@"\n' > /tmp/bin/systemctl
@@ -787,8 +799,8 @@ sockets() { systemctl list-units --plain --no-legend --state=active 'systemd-net
 systemctl is-active iwd.service
 sockets > /tmp/sockets.before
 test "$(wc -l < /tmp/sockets.before)" -ge 2
-while sleep 1; do getent ahostsv4 load-$RANDOM.example.org >/dev/null 2>&1; done & lookups=$!
-while sleep 2; do networkctl status --no-pager >/dev/null 2>&1; done & queries=$!
+while sleep 1; do getent ahostsv4 load-$RANDOM.example.org >/dev/null 2>&1 || true; done & lookups=$!
+while sleep 2; do networkctl status --no-pager >/dev/null 2>&1 || true; done & queries=$!
 for round in $(seq 8); do
   arche-tunnel set /run/arche-test/link-remote.txt
   arche-tunnel status

@@ -57,7 +57,11 @@ MANAGED_LINKS = {
        ('NetworkManager', 'dhcpcd', 'dhcpcd@', 'connman', 'wpa_supplicant', 'wpa_supplicant@', 'dhclient')},
 }
 LOCK = Path('/run/arche-tunnel.lock')
+# The units that an unfinished "set" or "off" stopped; a restart of the computer clears it.
+STOPPED = Path('/run/arche-tunnel.stopped')
 NETWORK_SERVICES = ('systemd-networkd.service', 'systemd-resolved.service', 'systemd-timesyncd.service', 'iwd.service')
+# They start those services again whenever a program looks up a name or asks for the state of the network.
+NETWORK_SOCKETS = ('systemd-networkd*.socket', 'systemd-resolved*.socket')
 CONTAINER_SERVICES = ('containerd.service', 'docker.service')
 OTHER_MANAGERS = ('NetworkManager.service', 'dhcpcd.service', 'connman.service', 'wpa_supplicant.service', 'dhclient.service')
 MAX_INPUT = 65536
@@ -482,22 +486,58 @@ def enabled(unit):
     return subprocess.run(['systemctl', 'is-enabled', '--quiet', unit], check=False).returncode == 0
 
 
+def listed(states, *patterns):
+    """The units in one of these states that match, also instances of templates."""
+    result = run('systemctl', 'list-units', '--all', '--plain', '--no-legend', f'--state={states}', *patterns, check=False, quiet=True)
+    return [line.split()[0] for line in result.stdout.splitlines() if line.strip()]
+
+
 def installed(unit):
     state = run('systemctl', 'show', '--property=LoadState', '--value', unit, check=False, quiet=True)
     return state.stdout.strip() != 'not-found'
 
 
+def units_to_start():
+    """(sockets, services) to start when "set" or "off" is done: the ones that run now or that an unfinished
+    run stopped, and the services that are enabled. A socket that failed was running: its service could
+    not start, for example because the kill switch blocked everything at boot."""
+    stopped = (_read(STOPPED) or '').split()
+    sockets = sorted({*listed('active,failed', *NETWORK_SOCKETS), *(unit for unit in stopped if unit.endswith('.socket'))})
+    services = [unit for unit in NETWORK_SERVICES if unit in stopped or active(unit) or enabled(unit)]
+    write_file(STOPPED, '\n'.join([*sockets, *services]) + '\n', 0o600)
+    return sockets, services
+
+
 def stop(*units):
-    """Without the ones that are not installed: if one of several units does not exist, systemctl stops none of them."""
+    """Without the ones that are not installed: if one of several units does not exist, systemctl stops none of them.
+    A program can start a service through D-Bus at the same moment, which cancels the stop: then again."""
     units = [unit for unit in units if installed(unit) or active(unit)]
-    if run('systemctl', 'stop', *units, check=False, quiet=True).returncode:
-        raise SystemExit('arche-tunnel: cannot stop the network services. Everything stays blocked; run the same command again.')
+    for _ in range(10):
+        if not run('systemctl', 'stop', *units, check=False, quiet=True).returncode:
+            return
+    raise SystemExit('arche-tunnel: cannot stop the network services. Everything stays blocked; run the same command again.')
+
+
+def bring_up(sockets, services):
+    """Start the sockets, then the services with their new settings; returns the services that did not start."""
+    for attempt in range(5):
+        if attempt:  # a socket cannot start while its service runs
+            run('systemctl', 'stop', *sockets, *services, check=False, quiet=True)
+        # After a few starts in a short time, systemd refuses another one.
+        run('systemctl', 'reset-failed', 'arche-kill-switch.service', *sockets, *services, check=False, quiet=True)
+        listening = not sockets or not run('systemctl', 'start', *sockets, check=False, quiet=True).returncode
+        failed = [unit for unit in services if run('systemctl', 'restart', unit, check=False, quiet=True).returncode]
+        if listening and not failed:
+            STOPPED.unlink(missing_ok=True)
+            break
+    return failed
 
 
 @contextlib.contextmanager
 def lock():
-    """Held by "off" while the configuration goes away. The sockets of systemd-networkd can start it at any moment, and
-    with it the kill switch unit, which would take a half-removed configuration for a damaged one."""
+    """Held by "set" and "off" while they change things. A program can start systemd-networkd at any moment, through D-Bus
+    or its sockets, and with it the kill switch unit. That would take a half-removed configuration for a damaged one,
+    or load the complete rules while the interfaces still have their old addresses."""
     descriptor = os.open(LOCK, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX)
@@ -642,30 +682,34 @@ def command_set(args):
         configure(root, server)
         print(f'Tunnel configured for {summary(server)}. It starts with the kill switch at the next boot.')
         return
-    configure(root, server)
-    # The kill switch goes first, before anything else changes. It starts
-    # without DHCP, ARP and EAPOL: network services still running with their old
-    # settings could renew a lease with the host name, and nothing should tie
-    # the old address to the new one.
-    load_rules(kill_switch(server, *uids(root), packet_mark(root), local=False))
-    apply_sysctls(root)
-    was_running = {unit: active(unit) for unit in NETWORK_SERVICES}
-    others = [unit for unit in OTHER_MANAGERS if active(unit)]
-    stop('arche-tunnel.service', *NETWORK_SERVICES, *others)
-    reset_interfaces()
-    run('systemctl', 'daemon-reload')
+    with lock():
+        configure(root, server)
+        # The kill switch goes first, before anything else changes. It starts
+        # without DHCP, ARP and EAPOL: network services still running with their old
+        # settings could renew a lease with the host name, and nothing should tie
+        # the old address to the new one.
+        load_rules(kill_switch(server, *uids(root), packet_mark(root), local=False))
+        apply_sysctls(root)
+        sockets, services = units_to_start()
+        others = [unit for unit in OTHER_MANAGERS if active(unit)]
+        stop('arche-tunnel.service', *sockets, *NETWORK_SERVICES, *others)
+        reset_interfaces()
+        run('systemctl', 'daemon-reload')
     # Containers get the limits in containers.conf from the service that starts them.
     for unit in CONTAINER_SERVICES:
         if active(unit):
             run('systemctl', 'restart', unit, check=False)
     # Loads the complete kill switch from the files just written.
+    run('systemctl', 'reset-failed', 'arche-kill-switch.service', check=False, quiet=True)
     run('systemctl', 'restart', 'arche-kill-switch.service')
-    for unit in NETWORK_SERVICES:
-        if was_running[unit] or unit in ('systemd-networkd.service', 'systemd-resolved.service'):
-            run('systemctl', 'restart', unit)
+    failed = bring_up(sockets, [unit for unit in NETWORK_SERVICES
+                                if unit in services or unit in ('systemd-networkd.service', 'systemd-resolved.service')])
     run('systemctl', 'restart', 'arche-tunnel.service')
+    if failed:
+        raise SystemExit(f'arche-tunnel: {", ".join(failed)} did not start. The kill switch is active, so nothing gets '
+                         'around the tunnel. Run "arche-tunnel set" again or restart the computer.')
     print(f'Tunnel on: all traffic goes to {summary(server)}.')
-    print('The kill switch is active. Check with: arche-tunnel status')
+    print('The kill switch is active. Check the connection with: arche-tunnel test')
     if others:
         print(f'{", ".join(others)} stays off while the tunnel is on. For Wi-Fi, run "systemctl enable --now iwd" and join '
               'the network with iwctl.')
@@ -815,13 +859,13 @@ def command_removal_check(args):
 
 
 def turn_off(root):
-    """Remove the configuration and the rules; returns the services to start and the interfaces that must stay down."""
+    """Remove the configuration and the rules; returns the sockets and services to start and the interfaces that must
+    stay down."""
     # Can be interrupted anywhere and run again. Until the rules are deleted,
     # nothing passes at all, not even DHCP: a network service that restarts
-    # half-way would already use its normal settings, with the host name. An
-    # earlier run may have stopped the services, so enabled ones start as well.
-    start = [unit for unit in NETWORK_SERVICES if active(unit) or enabled(unit)]
-    start += [unit for unit in OTHER_MANAGERS if enabled(unit)]
+    # half-way would already use its normal settings, with the host name.
+    sockets, services = units_to_start()
+    services += [unit for unit in OTHER_MANAGERS if enabled(unit)]
     load_rules(BLOCK_ALL)
     try:
         unconfigure(root)
@@ -830,7 +874,7 @@ def turn_off(root):
                          'run "arche-tunnel off" again when the disk can be written.')
     run('systemctl', 'daemon-reload', check=False)
     # They start again below, after the tables are gone, with the normal configuration.
-    stop('arche-tunnel.service', *NETWORK_SERVICES, 'arche-kill-switch.service')
+    stop('arche-tunnel.service', *sockets, *NETWORK_SERVICES, 'arche-kill-switch.service')
     # Nothing may link the time with the tunnel to the host name that DHCP sends
     # next: no address, and no connection that would try to go on directly.
     # networkd leaves netdevs it created when their file is gone.
@@ -847,7 +891,7 @@ def turn_off(root):
                 Path('/proc/sys/net', name).write_text('0\n')
             except OSError:
                 pass  # no IPv6 in this kernel
-    return start, kept
+    return sockets, services, kept
 
 
 def command_off(args):
@@ -861,13 +905,15 @@ def command_off(args):
         print('Tunnel removed. Normal networking starts at the next boot.')
         return
     with lock():
-        start, kept = turn_off(root)
+        sockets, services, kept = turn_off(root)
     if kept:
         print(f'Tunnel off. {", ".join(kept)} could not change the MAC address used with the tunnel, so the network '
               'stays down. Restart the computer.')
         return
-    for unit in start:
-        run('systemctl', 'start', unit, check=False)
+    failed = bring_up(sockets, services)
+    if failed:
+        raise SystemExit(f'Tunnel off, but {", ".join(failed)} did not start, so the network may not work. Run "arche-tunnel off" '
+                         'again or restart the computer. When the network works, traffic goes out directly.')
     print('Tunnel off. Traffic now goes out directly, and the network can see where it goes.')
 
 

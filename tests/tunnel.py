@@ -1,5 +1,6 @@
 """Static checks for the Xray tunnel: share links, generated configs, kill switch and unit ordering."""
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
+import fnmatch
 import importlib.machinery
 import importlib.util
 import io
@@ -34,6 +35,52 @@ def link(**params):
         if value is not None:
             text += f'&{key}={value}'
     return text
+
+
+class Systemd:
+    """Just enough of systemctl for "set" and "off", with sockets that start their service again."""
+    SOCKETS = ('systemd-networkd.socket', 'systemd-networkd-varlink.socket', 'systemd-resolved-varlink.socket')
+
+    def __init__(self, enabled=(), missing=()):
+        self.active = {*self.SOCKETS, 'systemd-networkd.service', 'systemd-resolved.service'}
+        self.enabled, self.missing = set(enabled), set(missing)
+        self.busy = 0  # how many of the next stops a program cancels by starting networkd through D-Bus
+        self.broken = set()  # services that do not start
+        self.before = lambda command: None
+        self.started = []
+
+    def run(self, *command, **kwargs):
+        self.before(command)
+        code, out = 0, ''
+        units = [word for word in command[2:] if not word.startswith('-')]
+        if command[:2] == ('systemctl', 'list-units'):
+            out = ''.join(f'{unit} loaded active running x\n' for unit in sorted(self.active)
+                          if any(fnmatch.fnmatchcase(unit, pattern) for pattern in units))
+        elif command[:2] == ('systemctl', 'show'):
+            out = 'not-found\n' if units[0] in self.missing else 'loaded\n'
+        elif command[:2] == ('systemctl', 'stop') and self.missing & set(units):
+            code = 5
+        elif command[:2] == ('systemctl', 'stop'):
+            self.active -= set(units)
+            # A socket that still listens starts its service at once, which cancels the stop.
+            if self.busy or any(unit.split('-varlink')[0].removesuffix('.socket') + '.service' in units
+                                for unit in self.active if unit.endswith('.socket')):
+                self.busy = max(0, self.busy - 1)
+                self.active.add('systemd-networkd.service')
+                code = 1
+        elif command[:2] in (('systemctl', 'start'), ('systemctl', 'restart')):
+            for unit in units:
+                service = unit.split('-varlink')[0].removesuffix('.socket') + '.service'
+                if unit in self.broken | self.missing or unit.endswith('.socket') and service in self.active:
+                    code = 1
+                else:
+                    self.active.add(unit)
+                    self.started.append(unit)
+        return subprocess.CompletedProcess(command, code, out)
+
+    def patches(self):
+        return (patch.object(tunnel, 'run', self.run), patch.object(tunnel, 'active', lambda unit: unit in self.active),
+                patch.object(tunnel, 'enabled', lambda unit: unit in self.enabled))
 
 
 SECRETS = ('unsafe', 'grpc', 'cdn.', '/ws', 'h2', '169.254', '240.0')  # values that are rejected below
@@ -384,6 +431,7 @@ assert {str(target) for target in tunnel.MANAGED_LINKS.values()} == set(installe
 
 lock_directory = tempfile.TemporaryDirectory()
 tunnel.LOCK = Path(lock_directory.name) / 'lock'
+tunnel.STOPPED = Path(lock_directory.name) / 'stopped'
 
 
 def run_cli(*argv, stdin=''):
@@ -523,44 +571,62 @@ with tempfile.TemporaryDirectory() as directory:
     # rules file is gone, the tables go after it, and another "off" finishes.
     live = {name: root / getattr(tunnel, name) for name in ('XRAY_CONFIG', 'KILL_SWITCH')}
     links = {str(root / path): target for path, target in tunnel.MANAGED_LINKS.items()}
-    for stop_at in range(1, 100):
-        assert run_cli('set', '--root', directory, '-', stdin=BASE)[0] == 0
-        tables, started, steps = 'loaded', [], 0
+    def machine(systemd, reset):
+        """Patch everything of "set" and "off" that would touch this computer."""
+        stack = ExitStack()
+        for item in (*systemd.patches(), patch.object(tunnel, 'require_root'), patch.object(tunnel, 'reset_interfaces', reset),
+                     patch.object(tunnel, 'uids', return_value=(968, 976)), patch.object(tunnel, 'packet_mark', return_value=(7, 9)),
+                     patch.object(tunnel, 'unlimited_containers', return_value=False), patch.object(tunnel, 'MANAGED_LINKS', links),
+                     patch.object(tunnel, 'XRAY_CONFIG', live['XRAY_CONFIG']), patch.object(tunnel, 'KILL_SWITCH', live['KILL_SWITCH']),
+                     patch.object(Path, 'write_text', return_value=2)):
+            stack.enter_context(item)
+        return stack
 
-        def step(*command, **kwargs):
-            global steps
-            steps += 1
-            if steps == stop_at:
-                raise KeyboardInterrupt
-            if command[:2] == ('systemctl', 'start'):
-                started.append(command[2])
-            return subprocess.CompletedProcess(command, 0, '')
+    normal = {'systemd-networkd.service', 'systemd-resolved.service', 'systemd-timesyncd.service', *Systemd.SOCKETS}
+    for command in ('set', 'off'):
+        for stop_at in range(1, 100):
+            assert run_cli('set', '--root', directory, '-', stdin=BASE)[0] == 0
+            tunnel.STOPPED.unlink(missing_ok=True)
+            systemd = Systemd(enabled=('systemd-networkd.service', 'systemd-resolved.service', 'systemd-timesyncd.service',
+                                       'NetworkManager.service'))
+            tables, steps = 'loaded', 0
 
-        def load(text):
-            global tables
-            step('nft')
-            tables = 'blocked' if 'policy drop' in text else 'none'
+            def step(what):
+                global steps
+                steps += 1
+                if steps == stop_at:
+                    raise KeyboardInterrupt
 
-        with patch.object(tunnel, 'require_root'), patch.object(tunnel, 'active', return_value=False), \
-                patch.object(tunnel, 'enabled', side_effect=lambda unit: unit not in ('iwd.service', *tunnel.OTHER_MANAGERS[1:])), \
-                patch.object(tunnel, 'run', step), patch.object(tunnel, 'load_rules', load), \
-                patch.object(tunnel, 'reset_interfaces', side_effect=lambda factory: (step('reset'), [])[1]), \
-                patch.object(tunnel, 'MANAGED_LINKS', links), patch.object(tunnel, 'XRAY_CONFIG', live['XRAY_CONFIG']), \
-                patch.object(tunnel, 'KILL_SWITCH', live['KILL_SWITCH']), patch.object(Path, 'write_text', return_value=2):
-            try:
-                assert run_cli('off')[0] == 0
-                break
-            except KeyboardInterrupt:
-                assert tables != 'none' or not tunnel.configured(Path('/')), stop_at
-                assert tables == 'blocked' or stop_at == 1 or not tunnel.configured(Path('/')), stop_at
-                # nftables.service would load the file now.
-                assert stop_at == 1 or not rules_file.exists() or rules_file.read_text() == tunnel.BLOCK_ALL, stop_at
-            stop_at = 0
-            started.clear()
-            assert run_cli('off')[0] == 0
-            assert tables == 'none' and not tunnel.configured(Path('/')) and started == [
-                'systemd-networkd.service', 'systemd-resolved.service', 'systemd-timesyncd.service', 'NetworkManager.service'], (started, tables)
-    assert 8 < steps < 30, steps
+            def load(text):
+                global tables
+                step('nft')
+                tables = 'none' if 'policy drop' not in text else 'blocked' if 'skuid' not in text else 'loaded'
+
+            systemd.before = step
+            arguments, stdin = (['set', '-'], BASE) if command == 'set' else (['off'], '')
+            with machine(systemd, lambda factory=False: (step('reset'), [])[1]), patch.object(tunnel, 'load_rules', load), \
+                    patch.object(tunnel, 'configure'), patch.object(tunnel, 'apply_sysctls'):
+                try:
+                    assert run_cli(*arguments, stdin=stdin)[0] == 0
+                    break
+                except KeyboardInterrupt:
+                    assert tables != 'none' or not tunnel.configured(Path('/')), stop_at
+                    if command == 'set':
+                        assert tables == 'loaded', stop_at
+                    elif not systemd.active >= normal - {'systemd-timesyncd.service'}:
+                        assert tables == 'blocked' or not tunnel.configured(Path('/')), stop_at
+                    # nftables.service would load the file now.
+                    if tables == 'blocked' and rules_file.exists():
+                        assert rules_file.read_text() in (tunnel.BLOCK_ALL, tunnel.kill_switch(server, 968, 976, mark)), stop_at
+                stop_at = 0
+                assert run_cli(*arguments, stdin=stdin)[0] == 0
+                # The sockets that listened before the first run listen again, and the enabled services run.
+                assert systemd.active >= normal and not tunnel.STOPPED.exists(), (command, steps, systemd.active)
+                if command == 'off':
+                    assert tables == 'none' and not tunnel.configured(Path('/')) and 'NetworkManager.service' in systemd.active
+                else:
+                    assert tables == 'loaded' and 'NetworkManager.service' not in systemd.active
+        assert 8 < steps < 60, steps
     # An interface that keeps the address it had with the tunnel stays down.
     assert run_cli('set', '--root', directory, '-', stdin=BASE)[0] == 0
     with patch.object(tunnel, 'require_root'), patch.object(tunnel, 'active', return_value=True), \
@@ -573,34 +639,41 @@ with tempfile.TemporaryDirectory() as directory:
         assert code == 0 and 'eth7' in out and 'Restart the computer' in out
         assert not [args for args in run.call_args_list if args.args[:2] == ('systemctl', 'start')]
         assert any(args.args[:3] == ('systemctl', 'mask', '--runtime') for args in run.call_args_list)
+    tunnel.STOPPED.unlink()
     # systemctl stops nothing at all if one of several units does not exist, such as iwd on a computer without
-    # Wi-Fi: it is left out. When the services do not stop, everything stays blocked.
+    # Wi-Fi: it is left out. A stop that a program cancels is repeated. When the services do not stop, everything
+    # stays blocked.
     for command in (('set', '-'), ('off',)):
-        for failure in (0, 1):
+        for busy in (0, 3, 1000):
             assert run_cli('set', '--root', directory, '-', stdin=BASE)[0] == 0
-
-            def system(*command, **kwargs):
-                missing = command[:2] == ('systemctl', 'show') and command[-1] == 'iwd.service'
-                return subprocess.CompletedProcess(command, failure if command[:2] == ('systemctl', 'stop') else 0,
-                                                   'not-found\n' if missing else 'loaded\n')
-
-            with patch.object(tunnel, 'require_root'), patch.object(tunnel, 'active', return_value=False), \
-                    patch.object(tunnel, 'enabled', return_value=False), patch.object(tunnel, 'load_rules') as load_rules, \
-                    patch.object(tunnel, 'configure'), patch.object(tunnel, 'uids', return_value=(968, 976)), \
-                    patch.object(tunnel, 'packet_mark', return_value=(7, 9)), patch.object(tunnel, 'apply_sysctls'), \
-                    patch.object(tunnel, 'unlimited_containers', return_value=False), \
-                    patch.object(tunnel, 'run', side_effect=system) as run, \
-                    patch.object(tunnel, 'reset_interfaces', return_value=[]) as reset, \
-                    patch.object(tunnel, 'MANAGED_LINKS', links), patch.object(tunnel, 'XRAY_CONFIG', live['XRAY_CONFIG']), \
-                    patch.object(tunnel, 'KILL_SWITCH', live['KILL_SWITCH']), patch.object(Path, 'write_text', return_value=2):
+            systemd = Systemd(missing=('iwd.service',))
+            systemd.busy = busy
+            reset, loaded = [], []
+            with machine(systemd, lambda factory=False: reset.append(factory) or []), \
+                    patch.object(tunnel, 'load_rules', loaded.append), patch.object(tunnel, 'configure'), patch.object(tunnel, 'apply_sysctls'):
                 code, out, err = run_cli(*command, stdin=BASE)
-            stopped, = [args.args[2:] for args in run.call_args_list if args.args[:2] == ('systemctl', 'stop')]
-            assert 'systemd-networkd.service' in stopped and 'iwd.service' not in stopped, stopped
-            if failure:
-                assert 'Everything stays blocked' in str(code) + err and not reset.called and load_rules.call_count == 1, (code, err)
+            if busy == 1000:
+                assert 'Everything stays blocked' in str(code) + err and not reset and len(loaded) == 1, (code, err)
             else:
-                assert not code and reset.called, (code, err)
+                assert not code and reset and set(Systemd.SOCKETS) <= systemd.active, (code, err)
             assert run_cli('off', '--root', directory)[0] == 0
+    # Only what is true: without systemd-networkd there is no network, and "off" does not say that there is.
+    systemd = Systemd()
+    systemd.broken = {'systemd-networkd.service'}
+    with machine(systemd, lambda factory=False: []), patch.object(tunnel, 'load_rules'):
+        code, out, err = run_cli('off')
+        assert code == ('Tunnel off, but systemd-networkd.service did not start, so the network may not work. Run "arche-tunnel off" '
+                        'again or restart the computer. When the network works, traffic goes out directly.') and not out, (code, out)
+        systemd.broken.clear()
+        code, out, err = run_cli('off')
+        assert code == 0 and out.startswith('Tunnel off. Traffic now goes out directly') and set(Systemd.SOCKETS) <= systemd.active
+    # After a boot that blocked everything: the sockets failed with their services, and "set" starts all of them again.
+    systemd = Systemd(enabled=('systemd-networkd.service', 'systemd-resolved.service', 'systemd-timesyncd.service', 'iwd.service'))
+    systemd.active = set(Systemd.SOCKETS)  # listed as "failed"
+    with machine(systemd, lambda factory=False: []), patch.object(tunnel, 'load_rules'), patch.object(tunnel, 'configure'), \
+            patch.object(tunnel, 'apply_sysctls'):
+        assert run_cli('set', '-', stdin=BASE)[0] == 0
+    assert systemd.active >= {*normal, 'iwd.service', 'arche-tunnel.service'}, systemd.active
     extra.unlink()
     # A missing packaged file stops "set" before anything is written.
     (root / 'usr/lib/arche-tunnel/sysctl.conf').unlink()

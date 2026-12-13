@@ -785,7 +785,31 @@ sync
 '''
 
 FINISH_OFF = r'''
+listening() {
+  for socket in $(systemctl list-unit-files --no-legend --state=enabled 'systemd-networkd*.socket' 'systemd-resolved*.socket' | awk '{print $1}'); do
+    systemctl is-active $socket
+  done
+}
+# Killed again, when the services and their sockets are stopped.
+mkdir -p /tmp/bin
+printf '#!/bin/sh\ncase "$*" in "stop arche-tunnel.service "*) /usr/bin/systemctl "$@"; kill -9 $PPID; exit 1;; esac\nexec /usr/bin/systemctl "$@"\n' > /tmp/bin/systemctl
+chmod +x /tmp/bin/systemctl
+fail env PATH=/tmp/bin:$PATH arche-tunnel off
+fail systemctl is-active systemd-networkd.socket
+grep 'BLOCKING EVERYTHING' <(arche-tunnel status)
+fail curl -sS --max-time 5 --interface $nic http://1.1.1.1/
 arche-tunnel off
+listening
+# The same with "set": the kill switch is loaded, and the second run brings the network back.
+fail env PATH=/tmp/bin:$PATH arche-tunnel set /run/arche-test/link-remote.txt
+fail systemctl is-active systemd-networkd.socket
+grep 'ACTIVE' <(arche-tunnel status)
+fail curl -sS --max-time 5 --interface $nic http://1.1.1.1/
+arche-tunnel set /run/arche-test/link-remote.txt
+listening
+arche-tunnel test --wait 90
+arche-tunnel off
+listening
 status=0; arche-tunnel status || status=$?; test $status = 3
 test ! -e /etc/arche-tunnel
 for attempt in $(seq 60); do curl -fsS --max-time 10 -o /dev/null https://archlinux.org/ && break; sleep 2; done

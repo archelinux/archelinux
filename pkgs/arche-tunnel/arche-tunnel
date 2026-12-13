@@ -846,13 +846,23 @@ def apply(args):
         run('nft', '-f', str(root / KILL_SWITCH))
         run('systemctl', 'daemon-reload', check=False)
         apply_sysctls(root)
-        if changed:
+        # The kill switch and xray0 stay while Xray restarts, so nothing goes around the tunnel.
+        if changed or xray_replaced():
             run('systemctl', 'try-restart', 'arche-tunnel.service', check=False)
         running = [unit.removesuffix('.service') for unit in CONTAINER_SERVICES if active(unit)]
         if running:
             print(f'arche-tunnel: {" and ".join(running)} still running with the old limits for containers. '
                   f'Run "systemctl restart {" ".join(running)}" to apply the new ones.')
     return 0
+
+
+def xray_replaced():
+    """Whether Xray still runs from the file that an upgrade replaced."""
+    pid = run('systemctl', 'show', '--property=MainPID', '--value', 'arche-tunnel.service', check=False, quiet=True).stdout.strip()
+    try:
+        return os.readlink(f'/proc/{pid}/exe').endswith(' (deleted)')
+    except OSError:  # it does not run
+        return False
 
 
 def command_guard(args):

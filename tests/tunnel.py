@@ -714,16 +714,42 @@ with patch.object(tunnel, 'require_root'), patch.object(tunnel, 'configured', re
     assert commands == [('nft', '-f', '/etc/arche-tunnel/kill-switch.nft')]
     configure.side_effect = None
     commands.clear()
-    with patch.object(tunnel, 'in_chroot', return_value=True):
+    with patch.object(tunnel, 'xray_replaced', return_value=False), patch.object(tunnel, 'in_chroot', return_value=True):
         assert run_cli('apply')[0] == 0 and not commands, 'a chroot never touches the live rules'
-    with patch.object(tunnel, 'in_chroot', return_value=False), \
-            patch.object(tunnel, 'loaded_tables', return_value={('inet', 'arche_tunnel')}), \
-            patch.object(tunnel, 'active', side_effect=lambda unit: unit == 'docker.service'):
-        code, out, err = run_cli('apply')
-        assert code == 0 and 'systemctl restart docker"' in out
+    # Xray restarts when its configuration changed or its package was upgraded.
+    for changed, replaced in ((True, False), (False, True), (False, False)):
+        commands.clear()
+        configure.return_value = changed
+        with patch.object(tunnel, 'in_chroot', return_value=False), patch.object(tunnel, 'xray_replaced', return_value=replaced), \
+                patch.object(tunnel, 'loaded_tables', return_value={('inet', 'arche_tunnel')}), \
+                patch.object(tunnel, 'active', side_effect=lambda unit: unit == 'docker.service'):
+            code, out, err = run_cli('apply')
+            assert code == 0 and 'systemctl restart docker"' in out
+        assert (commands[-1] == ('systemctl', 'try-restart', 'arche-tunnel.service')) == (changed or replaced)
+        del commands[3:]
+    commands.append(('systemctl', 'try-restart', 'arche-tunnel.service'))
     assert commands == [('nft', '-f', '/etc/arche-tunnel/kill-switch.nft'), ('systemctl', 'daemon-reload'),
                         ('/usr/lib/systemd/systemd-sysctl', '/etc/sysctl.d/99-arche-tunnel.conf'),
                         ('systemctl', 'try-restart', 'arche-tunnel.service')]
+# A program whose file was replaced, as pacman does it.
+with tempfile.TemporaryDirectory() as directory:
+    program = Path(directory, 'xray')
+    for replace in (False, True):
+        shutil.copy(shutil.which('sleep'), program)
+        process = subprocess.Popen([program, '60'])
+        try:
+            if replace:
+                shutil.copy(program, Path(directory, 'new'))
+                os.replace(Path(directory, 'new'), program)
+            while not os.readlink(f'/proc/{process.pid}/exe').removesuffix(' (deleted)').endswith('/xray'):
+                pass
+            with patch.object(tunnel, 'run', return_value=subprocess.CompletedProcess([], 0, f'{process.pid}\n')):
+                assert tunnel.xray_replaced() == replace
+        finally:
+            process.kill()
+            process.wait()
+    with patch.object(tunnel, 'run', return_value=subprocess.CompletedProcess([], 0, '0\n')):
+        assert tunnel.xray_replaced() is False
 with patch.object(tunnel, 'require_root'), patch.object(tunnel, 'configured', return_value=False), \
         patch.object(tunnel, 'run') as run:
     assert run_cli('apply', '--boot')[0] == 0 and not run.called, 'no tunnel: nothing loads'
